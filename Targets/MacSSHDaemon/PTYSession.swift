@@ -19,6 +19,61 @@ enum PTYSessionError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Fixed-capacity circular byte buffer used for PTY replay history without O(N) reallocations per read.
+private struct ReplayRingBuffer {
+    let capacity: Int
+    private var storage: [UInt8] = []
+    private var writeIndex: Int = 0
+    private var count: Int = 0
+
+    init(capacity: Int) {
+        self.capacity = max(0, capacity)
+    }
+
+    mutating func append(_ bytes: UnsafeRawBufferPointer) {
+        guard capacity > 0, let srcBase = bytes.baseAddress, !bytes.isEmpty else { return }
+        let n = bytes.count
+
+        if storage.isEmpty {
+            storage = [UInt8](repeating: 0, count: capacity)
+        }
+
+        if n >= capacity {
+            let tailStart = n - capacity
+            storage.withUnsafeMutableBytes { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                memcpy(dstBase, srcBase.advanced(by: tailStart), capacity)
+            }
+            writeIndex = 0
+            count = capacity
+            return
+        }
+
+        let firstPart = min(n, capacity - writeIndex)
+        let secondPart = n - firstPart
+        storage.withUnsafeMutableBytes { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            memcpy(dstBase.advanced(by: writeIndex), srcBase, firstPart)
+            if secondPart > 0 {
+                memcpy(dstBase, srcBase.advanced(by: firstPart), secondPart)
+            }
+        }
+        writeIndex = (writeIndex + n) % capacity
+        count = min(capacity, count + n)
+    }
+
+    func snapshot() -> Data {
+        guard count > 0 else { return Data() }
+        if count < capacity || writeIndex == 0 {
+            return Data(storage[0..<count])
+        }
+        var result = Data(capacity: count)
+        result.append(contentsOf: storage[writeIndex..<capacity])
+        result.append(contentsOf: storage[0..<writeIndex])
+        return result
+    }
+}
+
 /// Manages a single local pseudo-terminal (`forkpty`) and its child process (`execve`).
 /// All mutable state and DispatchSources are serialized on the registry queue passed at initialization.
 final class PTYSession: @unchecked Sendable {
@@ -36,8 +91,10 @@ final class PTYSession: @unchecked Sendable {
     private(set) var currentDirectory: String?
     let createdAt: Date
     var attributes: [String: String]
-    private(set) var replayBuffer = Data()
+    private var replayRing = ReplayRingBuffer(capacity: DaemonProtocol.maxReplayByteCount)
+    var replayBuffer: Data { replayRing.snapshot() }
     private(set) var isClosed = false
+    private var isReadSuspended = false
 
     var onOutput: ((String, Data) -> Void)?
     var onExit: ((String, Int32) -> Void)?
@@ -257,7 +314,7 @@ final class PTYSession: @unchecked Sendable {
             guard let self, !self.isClosed else { return }
             self.refreshProcessMetadata(force: true)
             if self.pollChildExitNonBlocking() {
-                self.drainRemainingOutput()
+                self.drainRemainingOutput(maxBytes: 512 * 1024)
                 self.finishExitIfNeeded()
             }
         }
@@ -404,11 +461,23 @@ final class PTYSession: @unchecked Sendable {
         }
     }
 
+    func suspendReading() {
+        guard !isClosed, !isReadSuspended, let readSource else { return }
+        isReadSuspended = true
+        readSource.suspend()
+    }
+
+    func resumeReading() {
+        guard !isClosed, isReadSuspended, let readSource else { return }
+        isReadSuspended = false
+        readSource.resume()
+    }
+
     // MARK: - Private I/O & Process Handlers
 
     private func handleReadable() {
         guard !isClosed, masterFD >= 0 else { return }
-        let drainedEOF = drainRemainingOutput()
+        let drainedEOF = drainRemainingOutput(maxBytes: 64 * 1024)
         refreshProcessMetadata(force: false)
 
         if drainedEOF {
@@ -420,19 +489,28 @@ final class PTYSession: @unchecked Sendable {
         }
     }
 
-    /// Drains all currently readable bytes from `masterFD`. Returns `true` if EOF or terminal hangup occurred.
+    /// Drains up to `maxBytes` currently readable from `masterFD` per turn so control/input sources on the shared queue are never starved.
+    /// Returns `true` if EOF or terminal hangup occurred.
     @discardableResult
-    private func drainRemainingOutput() -> Bool {
+    private func drainRemainingOutput(maxBytes: Int) -> Bool {
         guard masterFD >= 0 else { return true }
         var temp = [UInt8](repeating: 0, count: 65536)
         var reachedEOF = false
+        var totalRead = 0
 
-        while true {
-            let n = Darwin.read(masterFD, &temp, temp.count)
+        while totalRead < maxBytes {
+            let chunkLimit = min(temp.count, maxBytes - totalRead)
+            let n = Darwin.read(masterFD, &temp, chunkLimit)
             if n > 0 {
+                totalRead += n
                 let chunk = Data(bytes: temp, count: n)
-                appendToReplayBuffer(chunk)
+                temp.withUnsafeBytes { rawBuffer in
+                    replayRing.append(UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(n)))
+                }
                 onOutput?(sessionKey, chunk)
+                if isReadSuspended {
+                    break
+                }
                 continue
             }
             if n == 0 {
@@ -450,18 +528,6 @@ final class PTYSession: @unchecked Sendable {
             break
         }
         return reachedEOF
-    }
-
-    private func appendToReplayBuffer(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        if chunk.count >= DaemonProtocol.maxReplayByteCount {
-            replayBuffer = Data(chunk.suffix(DaemonProtocol.maxReplayByteCount))
-            return
-        }
-        replayBuffer.append(chunk)
-        if replayBuffer.count > DaemonProtocol.maxReplayByteCount {
-            replayBuffer = Data(replayBuffer.suffix(DaemonProtocol.maxReplayByteCount))
-        }
     }
 
     private func armWriteSourceIfNeeded() {
@@ -529,7 +595,7 @@ final class PTYSession: @unchecked Sendable {
 
     private func handleProcessExitEvent() {
         guard !isClosed else { return }
-        _ = drainRemainingOutput()
+        _ = drainRemainingOutput(maxBytes: 512 * 1024)
         if pollChildExitNonBlocking() {
             finishExitIfNeeded()
         } else {
@@ -545,7 +611,7 @@ final class PTYSession: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.exitPollAttempts += 1
-            _ = self.drainRemainingOutput()
+            _ = self.drainRemainingOutput(maxBytes: 512 * 1024)
             if self.pollChildExitNonBlocking() || self.exitPollAttempts >= 25 {
                 self.exitPollTimer?.cancel()
                 self.exitPollTimer = nil
@@ -583,8 +649,14 @@ final class PTYSession: @unchecked Sendable {
         guard !isClosed else { return }
         isClosed = true
 
-        readSource?.cancel()
-        readSource = nil
+        if let rSource = readSource {
+            if isReadSuspended {
+                rSource.resume()
+                isReadSuspended = false
+            }
+            rSource.cancel()
+            readSource = nil
+        }
 
         disarmWriteSource()
         pendingInput.removeAll()

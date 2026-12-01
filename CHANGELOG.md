@@ -1,3 +1,33 @@
+## [2.4.5] - 2026-12-01
+
+### Fixed
+- **Terminal Freeze Under High-Throughput Output (`yes` + `Ctrl+C`)**:
+  - Replaced the unbounded PTY drain loop in `macsshd` (`PTYSession`) with bounded 64 KiB read turns so continuous high-volume output can no longer monopolize the shared serial queue and starve `Ctrl+C` or daemon control commands.
+  - Replaced blocking socket writes in `macsshd` (`ClientConnection`) with a non-blocking `DispatchSourceWrite` queue (`NonBlockingByteQueue`) and watermark-based PTY read backpressure (512 KiB high-water / 128 KiB low-water / 4 MiB hard cap).
+  - Rewrote `macssh-cli bridge` (`BridgeRunner`) as a single-threaded non-blocking full-duplex `poll` loop with strict `STDIN` input priority and a `SIGWINCH` self-pipe, eliminating lock contention and input starvation under backpressure.
+  - Added 5-second timeouts to one-shot daemon control socket requests to prevent indefinite hangs.
+
+### Performance
+- Replaced `O(N)` 256 KiB replay buffer reallocation per read in `PTYSession` with a fixed-capacity zero-allocation `ReplayRingBuffer`.
+- Eliminated main-thread Keychain IPC storms by caching `AppSettings` sync secrets in-process and removing repeated `AppSettings()` instantiations in `LocalTerminalStatusBar` and terminal OSC event handlers.
+- Bumped `MactermKit` to `1.0.35` to coalesce `wakeup_cb` ticks via `OSAllocatedUnfairLock` and remove redundant 60–120Hz `MSDisplayLink` `appTick()` polling.
+
+---
+
+### Chinese
+### 修复
+- **高吞吐终端输出（如 `yes` 命令）卡死且无法 `Ctrl+C` 中断**：
+  - 将 `macsshd`（`PTYSession`）的无界 PTY 读取循环改为单次 64 KiB 有界读取，避免持续刷屏独占共享串行队列而饿死 `Ctrl+C` 与控制命令。
+  - 将 `macsshd`（`ClientConnection`）的阻塞式 socket 写入重构为非阻塞 `DispatchSourceWrite` 队列（`NonBlockingByteQueue`）与基于高低水位的 PTY 读背压流控（512 KiB 暂停读 / 128 KiB 恢复读 / 4 MiB 保护上限）。
+  - 重写 `macssh-cli bridge`（`BridgeRunner`）为单线程全双工非阻塞 `poll` 循环，严格优先调度 `STDIN` 输入并用 `SIGWINCH` 自管道替代跨线程锁，消除背压下的输入饥饿与死锁风险。
+  - 为一次性守护进程控制请求增加 5 秒超时保护。
+
+### 性能优化
+- 将 `PTYSession` 每次读取都重新分配并拷贝 256 KiB 的回放缓存替换为固定容量的零分配环形缓冲 `ReplayRingBuffer`。
+- 为 `AppSettings` 的 Keychain 同步密钥增加进程内线程安全缓存，并移除 `LocalTerminalStatusBar` 每秒刷新及终端事件处理中重复构造 `AppSettings()` 导致的主线程 Keychain IPC 阻塞。
+- 更新 `MactermKit` 至 `1.0.35`，合并后台 `wakeup_cb` 唤醒并移除冗余的 60–120Hz `MSDisplayLink` 轮询。
+
+---
 ## [2.4.4] - 2026-11-18
 
 ### Changed

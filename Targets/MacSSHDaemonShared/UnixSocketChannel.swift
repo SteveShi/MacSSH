@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 
 public enum DaemonWireError: Error, LocalizedError, Sendable {
@@ -33,34 +34,130 @@ public enum DaemonWireError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct NonBlockingByteQueue: Sendable {
+    public enum WriteOutcome: Sendable, Equatable {
+        case drained
+        case wouldBlock
+        case budgetReached
+        case error(Int32)
+    }
+
+    private var chunks: [Data] = []
+    private var headIndex: Int = 0
+    private var headOffset: Int = 0
+    public private(set) var byteCount: Int = 0
+
+    public init() {}
+
+    public var isEmpty: Bool { byteCount == 0 }
+
+    public mutating func enqueue(_ data: Data) {
+        guard !data.isEmpty else { return }
+        chunks.append(data)
+        byteCount += data.count
+    }
+
+    public mutating func removeAll() {
+        chunks.removeAll(keepingCapacity: false)
+        headIndex = 0
+        headOffset = 0
+        byteCount = 0
+    }
+
+    public mutating func flush(to fd: Int32, maxBytes: Int = Int.max) -> WriteOutcome {
+        var writtenTotal = 0
+
+        while headIndex < chunks.count && writtenTotal < maxBytes {
+            let chunk = chunks[headIndex]
+            let remainingInChunk = chunk.count - headOffset
+            if remainingInChunk <= 0 {
+                headIndex += 1
+                headOffset = 0
+                continue
+            }
+
+            let toWrite = min(remainingInChunk, maxBytes - writtenTotal)
+            var writeResult: Int = 0
+            var writeErrno: Int32 = 0
+
+            chunk.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                while true {
+                    let n = Darwin.write(fd, base.advanced(by: headOffset), toWrite)
+                    if n < 0 && errno == EINTR {
+                        continue
+                    }
+                    writeResult = n
+                    writeErrno = errno
+                    break
+                }
+            }
+
+            if writeResult > 0 {
+                writtenTotal += writeResult
+                headOffset += writeResult
+                byteCount -= writeResult
+                if headOffset >= chunk.count {
+                    headIndex += 1
+                    headOffset = 0
+                }
+                continue
+            }
+
+            if writeResult < 0 && (writeErrno == EAGAIN || writeErrno == EWOULDBLOCK) {
+                compactIfNeeded()
+                return .wouldBlock
+            }
+
+            compactIfNeeded()
+            return .error(writeResult == 0 ? EPIPE : writeErrno)
+        }
+
+        compactIfNeeded()
+        return byteCount == 0 ? .drained : .budgetReached
+    }
+
+    private mutating func compactIfNeeded() {
+        if headIndex >= chunks.count {
+            chunks.removeAll(keepingCapacity: true)
+            headIndex = 0
+            headOffset = 0
+        } else if headIndex >= 64 {
+            chunks.removeFirst(headIndex)
+            headIndex = 0
+        }
+    }
+}
+
 public enum UnixSocketWire {
-    /// Writes a framed packet (`[4-byte BE payload+1 length][1-byte kind][payload]`) to a blocking or non-blocking descriptor.
-    public static func writeFrame(fd: Int32, kind: DaemonFrameKind, payload: Data = Data()) throws {
+    /// Encodes a framed packet (`[4-byte BE payload+1 length][1-byte kind][payload]`) into a single contiguous `Data`.
+    public static func encodeFrame(kind: DaemonFrameKind, payload: Data = Data()) throws -> Data {
         let totalLength = payload.count + 1
         guard totalLength <= DaemonProtocol.maxFrameByteCount else {
             throw DaemonWireError.frameTooLarge(totalLength)
         }
-        var header = [UInt8](repeating: 0, count: 5)
-        let len32 = UInt32(totalLength).bigEndian
-        withUnsafeBytes(of: len32) { bytes in
-            header[0] = bytes[0]
-            header[1] = bytes[1]
-            header[2] = bytes[2]
-            header[3] = bytes[3]
-        }
-        header[4] = kind.rawValue
-        try writeAll(fd: fd, bytes: header)
+        var frame = Data(capacity: 5 + payload.count)
+        var len32 = UInt32(totalLength).bigEndian
+        withUnsafeBytes(of: &len32) { frame.append(contentsOf: $0) }
+        frame.append(kind.rawValue)
         if !payload.isEmpty {
-            try payload.withUnsafeBytes { rawBuffer in
-                guard let base = rawBuffer.baseAddress else { return }
-                try writeAllRaw(fd: fd, base: base, count: rawBuffer.count)
-            }
+            frame.append(payload)
+        }
+        return frame
+    }
+
+    /// Writes a framed packet (`[4-byte BE payload+1 length][1-byte kind][payload]`) to a blocking or non-blocking descriptor.
+    public static func writeFrame(fd: Int32, kind: DaemonFrameKind, payload: Data = Data(), timeoutMs: Int32? = nil) throws {
+        let frame = try encodeFrame(kind: kind, payload: payload)
+        try frame.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            try writeAllRaw(fd: fd, base: base, count: rawBuffer.count, timeoutMs: timeoutMs)
         }
     }
 
     /// Reads a single framed packet from `fd`.
-    public static func readFrame(fd: Int32) throws -> (kind: DaemonFrameKind, payload: Data) {
-        let header = try readExact(fd: fd, count: 5)
+    public static func readFrame(fd: Int32, timeoutMs: Int32? = nil) throws -> (kind: DaemonFrameKind, payload: Data) {
+        let header = try readExact(fd: fd, count: 5, timeoutMs: timeoutMs)
         let length: UInt32 = header.withUnsafeBytes { raw in
             raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).bigEndian
         }
@@ -72,20 +169,20 @@ public enum UnixSocketWire {
             throw DaemonWireError.invalidFrame
         }
         let payloadLength = totalLength - 1
-        let payload = payloadLength > 0 ? try readExact(fd: fd, count: payloadLength) : Data()
+        let payload = payloadLength > 0 ? try readExact(fd: fd, count: payloadLength, timeoutMs: timeoutMs) : Data()
         return (kind, payload)
     }
 
-    public static func writeControlRequest(fd: Int32, _ request: DaemonControlRequest) throws {
+    public static func writeControlRequest(fd: Int32, _ request: DaemonControlRequest, timeoutMs: Int32? = nil) throws {
         let encoder = JSONEncoder()
         let data = try encoder.encode(request)
-        try writeFrame(fd: fd, kind: .controlRequest, payload: data)
+        try writeFrame(fd: fd, kind: .controlRequest, payload: data, timeoutMs: timeoutMs)
     }
 
-    public static func writeControlResponse(fd: Int32, _ response: DaemonControlResponse) throws {
+    public static func writeControlResponse(fd: Int32, _ response: DaemonControlResponse, timeoutMs: Int32? = nil) throws {
         let encoder = JSONEncoder()
         let data = try encoder.encode(response)
-        try writeFrame(fd: fd, kind: .controlResponse, payload: data)
+        try writeFrame(fd: fd, kind: .controlResponse, payload: data, timeoutMs: timeoutMs)
     }
 
     public static func decodeControlRequest(_ data: Data) throws -> DaemonControlRequest {
@@ -136,14 +233,17 @@ public enum UnixSocketWire {
 
     // MARK: - Low-level POSIX Socket Helpers
 
-    public static func writeAll(fd: Int32, bytes: [UInt8]) throws {
+    public static func writeAll(fd: Int32, bytes: [UInt8], timeoutMs: Int32? = nil) throws {
         try bytes.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
-            try writeAllRaw(fd: fd, base: base, count: raw.count)
+            try writeAllRaw(fd: fd, base: base, count: raw.count, timeoutMs: timeoutMs)
         }
     }
 
-    public static func writeAllRaw(fd: Int32, base: UnsafeRawPointer, count: Int) throws {
+    public static func writeAllRaw(fd: Int32, base: UnsafeRawPointer, count: Int, timeoutMs: Int32? = nil) throws {
+        let deadlineNs: UInt64? = timeoutMs.map { ms in
+            DispatchTime.now().uptimeNanoseconds &+ UInt64(max(0, ms)) * 1_000_000
+        }
         var offset = 0
         while offset < count {
             let n = Darwin.write(fd, base.advanced(by: offset), count - offset)
@@ -154,8 +254,18 @@ public enum UnixSocketWire {
             if n < 0 {
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
+                    if let deadlineNs, DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                        throw DaemonWireError.ioError(ETIMEDOUT)
+                    }
+                    let waitMs: Int32
+                    if let deadlineNs {
+                        let remainingNs = deadlineNs - DispatchTime.now().uptimeNanoseconds
+                        waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
+                    } else {
+                        waitMs = 100
+                    }
                     var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                    _ = Darwin.poll(&pfd, 1, 100)
+                    _ = Darwin.poll(&pfd, 1, waitMs)
                     continue
                 }
                 throw DaemonWireError.ioError(errno)
@@ -164,7 +274,10 @@ public enum UnixSocketWire {
         }
     }
 
-    public static func readExact(fd: Int32, count: Int) throws -> Data {
+    public static func readExact(fd: Int32, count: Int, timeoutMs: Int32? = nil) throws -> Data {
+        let deadlineNs: UInt64? = timeoutMs.map { ms in
+            DispatchTime.now().uptimeNanoseconds &+ UInt64(max(0, ms)) * 1_000_000
+        }
         var data = Data(count: count)
         try data.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress else { return }
@@ -180,8 +293,18 @@ public enum UnixSocketWire {
                 }
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
+                    if let deadlineNs, DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                        throw DaemonWireError.ioError(ETIMEDOUT)
+                    }
+                    let waitMs: Int32
+                    if let deadlineNs {
+                        let remainingNs = deadlineNs - DispatchTime.now().uptimeNanoseconds
+                        waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
+                    } else {
+                        waitMs = 100
+                    }
                     var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                    _ = Darwin.poll(&pfd, 1, 100)
+                    _ = Darwin.poll(&pfd, 1, waitMs)
                     continue
                 }
                 throw DaemonWireError.ioError(errno)
@@ -223,8 +346,11 @@ public enum UnixSocketWire {
     public static func sendOneShotRequest(_ request: DaemonControlRequest, autostart: Bool = true) throws -> DaemonControlResponse {
         let fd = try connectToDaemon(autostart: autostart)
         defer { Darwin.close(fd) }
-        try writeControlRequest(fd: fd, request)
-        let (kind, payload) = try readFrame(fd: fd)
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        try writeControlRequest(fd: fd, request, timeoutMs: 5000)
+        let (kind, payload) = try readFrame(fd: fd, timeoutMs: 5000)
         guard kind == .controlResponse else {
             throw DaemonWireError.invalidFrame
         }

@@ -223,6 +223,10 @@ final class DaemonServer: @unchecked Sendable {
 /// Represents an individual Unix socket connection from `macssh-cli` or `MacSSH.app`.
 /// Handles reading framed packets, executing control requests, and bridging interactive streaming I/O.
 final class ClientConnection: SessionClientBridge, @unchecked Sendable {
+    private static let outputHighWaterMark = 512 * 1024
+    private static let outputLowWaterMark = 128 * 1024
+    private static let outputHardLimit = 4 * 1024 * 1024
+
     let id = UUID()
     let fd: Int32
     unowned let server: DaemonServer
@@ -230,8 +234,13 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     let queue: DispatchQueue
 
     private var readSource: DispatchSourceRead?
+    private var writeSource: DispatchSourceWrite?
     private var readBuffer = Data()
+    private var readOffset = 0
+    private var outputQueue = NonBlockingByteQueue()
     private var isClosed = false
+    private var shouldCloseAfterFlush = false
+    private(set) var isOutputBackpressured = false
     private(set) var attachedSessionKey: String?
 
     init(
@@ -263,9 +272,14 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     func closeConnection() {
         guard !isClosed else { return }
         isClosed = true
+        shouldCloseAfterFlush = false
 
         readSource?.cancel()
         readSource = nil
+
+        disarmWriteSource()
+        outputQueue.removeAll()
+        isOutputBackpressured = false
 
         if let sessionKey = attachedSessionKey {
             attachedSessionKey = nil
@@ -281,22 +295,132 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
 
     func sendOutput(data: Data) {
         guard !isClosed, !data.isEmpty else { return }
-        do {
-            try UnixSocketWire.writeFrame(fd: fd, kind: .streamOutput, payload: data)
-        } catch {
-            closeConnection()
-        }
+        enqueueFrame(kind: .streamOutput, payload: data)
     }
 
     func sendSessionExit(exitCode: Int32) {
         guard !isClosed else { return }
+        attachedSessionKey = nil
         let payload = UnixSocketWire.encodeExitPayload(exitCode: exitCode)
-        try? UnixSocketWire.writeFrame(fd: fd, kind: .streamSessionExit, payload: payload)
-        closeConnection()
+        enqueueFrame(kind: .streamSessionExit, payload: payload, closeAfterFlush: true)
     }
 
     func detachBridge() {
         closeConnection()
+    }
+
+    // MARK: - Non-Blocking Write Queue
+
+    private func enqueueFrame(kind: DaemonFrameKind, payload: Data, closeAfterFlush: Bool = false) {
+        guard !isClosed else { return }
+        guard let frame = try? UnixSocketWire.encodeFrame(kind: kind, payload: payload) else {
+            closeConnection()
+            return
+        }
+        guard outputQueue.byteCount + frame.count <= Self.outputHardLimit else {
+            closeConnection()
+            return
+        }
+
+        if closeAfterFlush {
+            shouldCloseAfterFlush = true
+        }
+
+        if outputQueue.isEmpty {
+            var written = 0
+            var writeErrno: Int32 = 0
+            let total = frame.count
+            var fatalError = false
+
+            frame.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                while written < total {
+                    let n = Darwin.write(fd, base.advanced(by: written), total - written)
+                    if n > 0 {
+                        written += n
+                        continue
+                    }
+                    if n < 0 && errno == EINTR {
+                        continue
+                    }
+                    if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        break
+                    }
+                    writeErrno = errno
+                    fatalError = true
+                    break
+                }
+            }
+
+            if fatalError || (written == 0 && writeErrno != 0 && writeErrno != EAGAIN && writeErrno != EWOULDBLOCK) {
+                closeConnection()
+                return
+            }
+
+            if written < total {
+                outputQueue.enqueue(frame.subdata(in: written..<total))
+            }
+        } else {
+            outputQueue.enqueue(frame)
+        }
+
+        if outputQueue.byteCount >= Self.outputHighWaterMark {
+            isOutputBackpressured = true
+        }
+
+        if !outputQueue.isEmpty {
+            armWriteSourceIfNeeded()
+        } else if shouldCloseAfterFlush {
+            closeConnection()
+        }
+    }
+
+    private func armWriteSourceIfNeeded() {
+        guard writeSource == nil, !isClosed else { return }
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in
+            self?.handleWritable()
+        }
+        self.writeSource = source
+        source.resume()
+    }
+
+    private func disarmWriteSource() {
+        writeSource?.cancel()
+        writeSource = nil
+    }
+
+    private func handleWritable() {
+        guard !isClosed else { return }
+        if outputQueue.isEmpty {
+            disarmWriteSource()
+            if shouldCloseAfterFlush {
+                closeConnection()
+            }
+            return
+        }
+
+        switch outputQueue.flush(to: fd, maxBytes: 256 * 1024) {
+        case .error:
+            closeConnection()
+            return
+        case .drained, .wouldBlock, .budgetReached:
+            break
+        }
+
+        if isOutputBackpressured && outputQueue.byteCount <= Self.outputLowWaterMark {
+            isOutputBackpressured = false
+            if let key = attachedSessionKey {
+                registry.updateReadFlowControl(for: key)
+            }
+        }
+
+        if outputQueue.isEmpty {
+            disarmWriteSource()
+            if shouldCloseAfterFlush {
+                closeConnection()
+            }
+        }
     }
 
     // MARK: - Framing & Dispatch
@@ -304,15 +428,22 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     private func handleReadable() {
         guard !isClosed else { return }
         var temp = [UInt8](repeating: 0, count: 65536)
+        var bytesReadThisTurn = 0
+        let maxReadPerTurn = 256 * 1024
 
-        while true {
-            let n = Darwin.read(fd, &temp, temp.count)
+        while bytesReadThisTurn < maxReadPerTurn {
+            let chunkLimit = min(temp.count, maxReadPerTurn - bytesReadThisTurn)
+            let n = Darwin.read(fd, &temp, chunkLimit)
             if n > 0 {
+                bytesReadThisTurn += n
                 readBuffer.append(temp, count: n)
                 continue
             }
             if n == 0 {
-                closeConnection()
+                processFrames()
+                if !isClosed {
+                    closeConnection()
+                }
                 return
             }
             if errno == EINTR { continue }
@@ -325,9 +456,9 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     }
 
     private func processFrames() {
-        while readBuffer.count >= 5 {
+        while (readBuffer.count - readOffset) >= 5 {
             let length: UInt32 = readBuffer.withUnsafeBytes { raw in
-                raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).bigEndian
+                raw.loadUnaligned(fromByteOffset: readOffset, as: UInt32.self).bigEndian
             }
             let totalLength = Int(length)
             guard totalLength >= 1, totalLength <= DaemonProtocol.maxFrameByteCount else {
@@ -335,19 +466,29 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 return
             }
             let frameTotalBytes = 4 + totalLength
-            if readBuffer.count < frameTotalBytes {
+            if (readBuffer.count - readOffset) < frameTotalBytes {
                 break
             }
-            guard let kind = DaemonFrameKind(rawValue: readBuffer[4]) else {
+            guard let kind = DaemonFrameKind(rawValue: readBuffer[readOffset + 4]) else {
                 closeConnection()
                 return
             }
             let payloadLength = totalLength - 1
-            let payload = payloadLength > 0 ? readBuffer.subdata(in: 5..<frameTotalBytes) : Data()
-            readBuffer.removeSubrange(0..<frameTotalBytes)
+            let payloadStart = readOffset + 5
+            let frameEnd = readOffset + frameTotalBytes
+            let payload = payloadLength > 0 ? readBuffer.subdata(in: payloadStart..<frameEnd) : Data()
+            readOffset = frameEnd
 
             handleFrame(kind: kind, payload: payload)
             if isClosed { return }
+        }
+
+        if readOffset >= readBuffer.count {
+            readBuffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 65536 {
+            readBuffer.removeSubrange(0..<readOffset)
+            readOffset = 0
         }
     }
 
@@ -373,16 +514,14 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         } else {
             // Initial request state
             guard kind == .controlRequest else {
-                sendResponse(.error(code: "INVALID_FRAME", message: "Expected control request."))
-                closeConnection()
+                sendResponse(.error(code: "INVALID_FRAME", message: "Expected control request."), closeAfterFlush: true)
                 return
             }
             do {
                 let request = try UnixSocketWire.decodeControlRequest(payload)
                 handleControlRequest(request)
             } catch {
-                sendResponse(.error(code: "DECODE_ERROR", message: error.localizedDescription))
-                closeConnection()
+                sendResponse(.error(code: "DECODE_ERROR", message: error.localizedDescription), closeAfterFlush: true)
             }
         }
     }
@@ -392,10 +531,10 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         case .ping:
             let pid = ProcessInfo.processInfo.processIdentifier
             let count = registry.sessionCount
-            sendResponse(.pong(version: DaemonProtocol.version, pid: pid, activeSessionCount: count))
-            if attachedSessionKey == nil {
-                closeConnection()
-            }
+            sendResponse(
+                .pong(version: DaemonProtocol.version, pid: pid, activeSessionCount: count),
+                closeAfterFlush: attachedSessionKey == nil
+            )
 
         case .openOrAttach(
             let sessionKey,
@@ -423,128 +562,113 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                     attachStream: attachStream,
                     clientBridge: attachStream ? self : nil
                 )
-                sendResponse(.openedOrAttached(summary: summary, replayData: replayData))
                 if attachStream {
                     self.attachedSessionKey = session.sessionKey
+                    sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: false)
                 } else {
-                    closeConnection()
+                    sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: true)
                 }
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: true)
                 } else {
-                    sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: true)
                 }
-                closeConnection()
             } catch {
-                sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription))
-                closeConnection()
+                sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: true)
             }
 
         case .listSessions:
             let summaries = registry.listSummaries()
-            sendResponse(.sessionList(summaries))
-            if attachedSessionKey == nil {
-                closeConnection()
-            }
+            sendResponse(.sessionList(summaries), closeAfterFlush: attachedSessionKey == nil)
 
         case .captureSession(let target, let full, let lastCommandOnly):
             do {
                 let (summary, text) = try registry.capture(target: target, full: full, lastCommandOnly: lastCommandOnly)
-                sendResponse(.captured(summary: summary, text: text))
+                sendResponse(.captured(summary: summary, text: text), closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "CAPTURE_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "CAPTURE_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "CAPTURE_FAILED", message: error.localizedDescription))
-            }
-            if attachedSessionKey == nil {
-                closeConnection()
+                sendResponse(.error(code: "CAPTURE_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .sendInput(let target, let data):
             do {
                 try registry.sendInput(target: target, data: data)
-                sendResponse(.ok)
+                sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "SEND_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "SEND_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "SEND_FAILED", message: error.localizedDescription))
-            }
-            if attachedSessionKey == nil {
-                closeConnection()
+                sendResponse(.error(code: "SEND_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .closeSession(let target):
             do {
                 try registry.closeSession(target: target)
-                sendResponse(.ok)
+                sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "CLOSE_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "CLOSE_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "CLOSE_FAILED", message: error.localizedDescription))
-            }
-            if attachedSessionKey == nil {
-                closeConnection()
+                sendResponse(.error(code: "CLOSE_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .detachSession(let target):
             do {
                 try registry.detachSession(target: target)
-                sendResponse(.ok)
+                sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "DETACH_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "DETACH_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "DETACH_FAILED", message: error.localizedDescription))
-            }
-            if attachedSessionKey == nil {
-                closeConnection()
+                sendResponse(.error(code: "DETACH_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .setAttributes(let target, let attributes):
             do {
                 try registry.setAttributes(target: target, attributes: attributes)
-                sendResponse(.ok)
+                sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message))
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "SET_ATTR_FAILED", message: error.localizedDescription))
+                    sendResponse(.error(code: "SET_ATTR_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "SET_ATTR_FAILED", message: error.localizedDescription))
-            }
-            if attachedSessionKey == nil {
-                closeConnection()
+                sendResponse(.error(code: "SET_ATTR_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .shutdownIfIdle:
             let canShutdown = registry.shutdownIfIdle()
-            sendResponse(.ok)
-            closeConnection()
+            sendResponse(.ok, closeAfterFlush: true)
             if canShutdown {
-                server.stopAndExit()
+                queue.async { [weak server] in
+                    server?.stopAndExit()
+                }
             }
         }
     }
 
-    private func sendResponse(_ response: DaemonControlResponse) {
+    private func sendResponse(_ response: DaemonControlResponse, closeAfterFlush: Bool = false) {
         guard !isClosed else { return }
-        try? UnixSocketWire.writeControlResponse(fd: fd, response)
+        guard let data = try? JSONEncoder().encode(response) else {
+            closeConnection()
+            return
+        }
+        enqueueFrame(kind: .controlResponse, payload: data, closeAfterFlush: closeAfterFlush)
     }
 }

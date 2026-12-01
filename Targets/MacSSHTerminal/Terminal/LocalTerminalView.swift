@@ -11,7 +11,11 @@ struct LocalTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let selected = selectedTab {
-                LocalTerminalStatusBar(tab: selected, isDarkMode: settings.isDarkMode)
+                LocalTerminalStatusBar(
+                    tab: selected,
+                    isDarkMode: settings.isDarkMode,
+                    keepLocalSessionsAlive: settings.keepLocalSessionsAlive
+                )
             }
         }
         .background(ThemeColors.terminalBackground(isDark: settings.isDarkMode))

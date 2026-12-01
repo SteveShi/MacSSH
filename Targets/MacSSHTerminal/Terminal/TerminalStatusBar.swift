@@ -168,6 +168,7 @@ struct TerminalStatusBar: View {
 struct LocalTerminalStatusBar: View {
     let tab: LocalTerminalTab
     var isDarkMode: Bool = true
+    var keepLocalSessionsAlive: Bool = true
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { context in
@@ -181,7 +182,7 @@ struct LocalTerminalStatusBar: View {
                     Text(shellName)
                         .foregroundStyle(Color.secondary)
 
-                    if AppSettings().keepLocalSessionsAlive {
+                    if keepLocalSessionsAlive {
                         Image(systemName: "bolt.horizontal.circle.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)

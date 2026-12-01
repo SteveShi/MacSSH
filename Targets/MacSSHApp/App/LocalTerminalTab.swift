@@ -126,16 +126,18 @@ final class LocalTerminalTab: Identifiable {
     }
 
     private func handleTerminalEvent(_ event: GhosttyTerminalEvent) {
-        let settings = AppSettings()
+        let defaults = UserDefaults.standard
+        let shellIntegrationEnabled = defaults.object(forKey: "shellIntegrationEnabled") as? Bool ?? true
+        let commandCompletionNotification = defaults.object(forKey: "commandCompletionNotification") as? Bool ?? true
         switch event {
         case .currentDirectoryChanged(let rawURL):
-            guard settings.shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled else { return }
             let path = SessionTab.extractPath(from: rawURL)
             guard !path.isEmpty else { return }
             self.currentDirectoryPath = path
 
         case .titleChanged(let title), .tabTitleChanged(let title):
-            guard settings.shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled else { return }
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && !self.isRenaming && !self.hasCustomUserTitle {
                 self.name = trimmed
@@ -152,7 +154,7 @@ final class LocalTerminalTab: Identifiable {
                 }
             }
 
-            guard settings.commandCompletionNotification else { return }
+            guard commandCompletionNotification else { return }
             let durationSeconds = Double(durationNs) / 1_000_000_000.0
             guard durationSeconds >= 5.0 else { return }
             let formattedDuration: String

@@ -10,6 +10,7 @@ import MacSSHDaemonShared
 /// to receive streaming PTY output and process exit notifications.
 protocol SessionClientBridge: AnyObject, Sendable {
     var id: UUID { get }
+    var isOutputBackpressured: Bool { get }
     func sendOutput(data: Data)
     func sendSessionExit(exitCode: Int32)
     func detachBridge()
@@ -328,6 +329,17 @@ final class SessionRegistry: @unchecked Sendable {
         if attachedClients[sessionKey]?.isEmpty == true {
             attachedClients.removeValue(forKey: sessionKey)
         }
+        updateReadFlowControl(for: sessionKey)
+    }
+
+    func updateReadFlowControl(for sessionKey: String) {
+        guard let session = sessions[sessionKey] else { return }
+        let shouldPause = attachedClients[sessionKey]?.values.contains(where: { $0.isOutputBackpressured }) ?? false
+        if shouldPause {
+            session.suspendReading()
+        } else {
+            session.resumeReading()
+        }
     }
 
     func terminateAll() {
@@ -347,16 +359,16 @@ final class SessionRegistry: @unchecked Sendable {
 
     private func handleSessionOutput(sessionKey: String, data: Data) {
         guard let bridges = attachedClients[sessionKey], !bridges.isEmpty else { return }
-        for bridge in bridges.values {
+        for bridge in Array(bridges.values) {
             bridge.sendOutput(data: data)
         }
+        updateReadFlowControl(for: sessionKey)
     }
 
     private func handleSessionExit(sessionKey: String, exitCode: Int32) {
         if let bridges = attachedClients.removeValue(forKey: sessionKey) {
             for bridge in bridges.values {
                 bridge.sendSessionExit(exitCode: exitCode)
-                bridge.detachBridge()
             }
         }
         sessions.removeValue(forKey: sessionKey)

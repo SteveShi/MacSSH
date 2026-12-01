@@ -102,6 +102,9 @@ public enum DaemonControlResponse: Codable, Sendable {
 
 public enum DaemonPaths {
     public static var runDirectory: URL {
+        if let override = ProcessInfo.processInfo.environment["MACSSH_RUN_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
         let home = NSHomeDirectory()
         return URL(fileURLWithPath: home)
             .appendingPathComponent("Library/Application Support/MacSSH/run", isDirectory: true)

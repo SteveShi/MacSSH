@@ -5,7 +5,7 @@ category: decision
 status: active
 tags: [terminal, daemon, cli, architecture]
 created: "2026-10-27T14:31:17"
-updated: "2026-10-27T14:31:17"
+updated: "2026-12-01T22:35:47"
 ---
 
 <!-- compiled_truth -->
@@ -30,4 +30,10 @@ MacSSH decouples local terminal PTY processes from the SwiftUI GUI lifecycle via
   kind: decision
   summary: "Establish macsshd persistent PTY daemon, macssh-cli command-line tool and PTY bridge, and MacSSHDaemonShared protocol"
   source: brain update-truth
+  affects: [local-terminal-daemon-helper]
+
+- time: 2026-12-01T22:35:47
+  kind: decision
+  summary: "Replace unbounded PTY drain and blocking daemon/bridge socket writes with bounded 64 KiB read turns, NonBlockingByteQueue + watermark read backpressure, ReplayRingBuffer, input-priority BridgeRunner poll loop, and MACSSH_RUN_DIR override"
+  source: "Fix terminal freeze under yes + Ctrl+C"
   affects: [local-terminal-daemon-helper]

@@ -205,21 +205,41 @@ final class AppSettings {
         static let masterPassword = "sync.master.password"
     }
 
-    /// Loads a secret from the Keychain; migrates one-time from a legacy
-    /// plaintext UserDefaults entry if present.
+    private static let secretCacheLock = NSLock()
+    private nonisolated(unsafe) static var secretCache: [String: String] = [:]
+
+    /// Loads a secret from an in-process cache backed by Keychain; migrates one-time from a legacy
+    /// plaintext UserDefaults entry if present. Avoids synchronous Keychain XPC calls on repeated `AppSettings()` inits.
     private static func loadSecret(account: String, legacyKey: String) -> String {
-        if let stored = KeychainStore.loadPassword(account: account), !stored.isEmpty {
-            return stored
+        secretCacheLock.lock()
+        if let cached = secretCache[account] {
+            secretCacheLock.unlock()
+            return cached
         }
-        if let legacy = UserDefaults.standard.string(forKey: legacyKey), !legacy.isEmpty {
+        secretCacheLock.unlock()
+
+        let resolved: String
+        if let stored = KeychainStore.loadPassword(account: account), !stored.isEmpty {
+            resolved = stored
+        } else if let legacy = UserDefaults.standard.string(forKey: legacyKey), !legacy.isEmpty {
             KeychainStore.savePassword(legacy, account: account)
             UserDefaults.standard.removeObject(forKey: legacyKey)
-            return legacy
+            resolved = legacy
+        } else {
+            resolved = ""
         }
-        return ""
+
+        secretCacheLock.lock()
+        secretCache[account] = resolved
+        secretCacheLock.unlock()
+        return resolved
     }
 
     private static func storeSecret(_ value: String, account: String) {
+        secretCacheLock.lock()
+        secretCache[account] = value
+        secretCacheLock.unlock()
+
         if value.isEmpty {
             KeychainStore.deletePassword(account: account)
         } else {
