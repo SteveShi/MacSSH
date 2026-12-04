@@ -65,6 +65,34 @@ private final class TermiosGuard: @unchecked Sendable {
     }
 }
 
+private final class BridgeSignalState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inPollLoop = false
+    private var termPending = false
+
+    func markEnteringPollLoop() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        inPollLoop = true
+        return termPending
+    }
+
+    func markLeavingPollLoop() {
+        lock.lock()
+        inPollLoop = false
+        lock.unlock()
+    }
+
+    /// Returns `true` if the poll loop is active (caller should signal via pipe),
+    /// or `false` if we are still in pre-loop handshake (caller should restore termios and exit).
+    func handleSIGTERM() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        termPending = true
+        return inPollLoop
+    }
+}
+
 public enum BridgeRunner {
     private static let stdoutHighWater = 256 * 1024
     private static let socketWriteHighWater = 256 * 1024
@@ -82,16 +110,75 @@ public enum BridgeRunner {
 
         let initialSize = queryTerminalSize()
 
+        // Setup non-blocking self-pipe for SIGWINCH + SIGTERM before entering raw mode so
+        // SIGTERM at any phase always restores termios & descriptor flags cleanly.
+        var signalPipe: [Int32] = [-1, -1]
+        if Darwin.pipe(&signalPipe) != 0 {
+            throw DaemonWireError.ioError(errno)
+        }
+        setNonBlockingAndCloexec(signalPipe[0])
+        setNonBlockingAndCloexec(signalPipe[1])
+
+        let signalReadFD = signalPipe[0]
+        let signalWriteFDBox = ManagedFD(signalPipe[1])
+        let signalState = BridgeSignalState()
+
         atexit {
             TermiosGuard.shared.restore(fd: STDIN_FILENO, stdoutFD: STDOUT_FILENO)
         }
         TermiosGuard.shared.saveDescriptorFlags(stdinFD: STDIN_FILENO, stdoutFD: STDOUT_FILENO)
         TermiosGuard.shared.enterRawMode(fd: STDIN_FILENO)
+
+        signal(SIGWINCH, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let bridgeQueue = DispatchQueue(label: "com.steveshi.macssh.bridge.signals")
+
+        signalWriteFDBox.retainSource()
+        let sigwinchSource = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: bridgeQueue)
+        sigwinchSource.setEventHandler {
+            let wfd = signalWriteFDBox.rawFD
+            guard wfd >= 0 else { return }
+            var byte: UInt8 = 1
+            _ = Darwin.write(wfd, &byte, 1)
+        }
+        sigwinchSource.setCancelHandler {
+            signalWriteFDBox.releaseSource()
+        }
+
+        signalWriteFDBox.retainSource()
+        let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: bridgeQueue)
+        sigtermSource.setEventHandler {
+            if signalState.handleSIGTERM() {
+                let wfd = signalWriteFDBox.rawFD
+                guard wfd >= 0 else { return }
+                var byte: UInt8 = 2
+                _ = Darwin.write(wfd, &byte, 1)
+            } else {
+                TermiosGuard.shared.restore(fd: STDIN_FILENO, stdoutFD: STDOUT_FILENO)
+                Darwin._exit(143)
+            }
+        }
+        sigtermSource.setCancelHandler {
+            signalWriteFDBox.releaseSource()
+        }
+
+        sigwinchSource.resume()
+        sigtermSource.resume()
+
         defer {
+            signalState.markLeavingPollLoop()
+            sigwinchSource.cancel()
+            sigtermSource.cancel()
+            signalWriteFDBox.requestClose()
+            Darwin.close(signalReadFD)
             TermiosGuard.shared.restore(fd: STDIN_FILENO, stdoutFD: STDOUT_FILENO)
         }
 
         let socketFD = try UnixSocketWire.connectToDaemon(autostart: true)
+        defer { Darwin.close(socketFD) }
+
+        // Reload auth token AFTER connectToDaemon succeeds so auto-started daemon's token is used.
+        let authToken = DaemonPaths.loadAuthToken()
         let env = ProcessInfo.processInfo.environment
 
         try UnixSocketWire.writeControlRequest(
@@ -107,12 +194,13 @@ public enum BridgeRunner {
                 rows: initialSize.rows,
                 attributes: attributes,
                 attachStream: true
-            )
+            ),
+            authToken: authToken,
+            timeoutMs: 5000
         )
 
-        let (respKind, respPayload) = try UnixSocketWire.readFrame(fd: socketFD)
+        let (respKind, respPayload) = try UnixSocketWire.readFrame(fd: socketFD, timeoutMs: 5000)
         guard respKind == .controlResponse else {
-            Darwin.close(socketFD)
             throw DaemonWireError.invalidFrame
         }
 
@@ -122,14 +210,12 @@ public enum BridgeRunner {
             if !replayData.isEmpty {
                 try replayData.withUnsafeBytes { rawBuffer in
                     guard let base = rawBuffer.baseAddress else { return }
-                    try UnixSocketWire.writeAllRaw(fd: STDOUT_FILENO, base: base, count: rawBuffer.count)
+                    try UnixSocketWire.writeAllRaw(fd: STDOUT_FILENO, base: base, count: rawBuffer.count, timeoutMs: 5000)
                 }
             }
         case .error(let code, let message):
-            Darwin.close(socketFD)
             throw DaemonWireError.daemonError(code: code, message: message)
         default:
-            Darwin.close(socketFD)
             throw DaemonWireError.invalidFrame
         }
 
@@ -141,29 +227,8 @@ public enum BridgeRunner {
             widthPx: currentSize.widthPx,
             heightPx: currentSize.heightPx
         )
-        try UnixSocketWire.writeFrame(fd: socketFD, kind: .streamResize, payload: initialResizePayload)
-        try UnixSocketWire.writeFrame(fd: socketFD, kind: .streamRedraw)
-
-        // Setup non-blocking self-pipe for SIGWINCH to avoid cross-thread locks during streaming I/O.
-        var winchPipe: [Int32] = [-1, -1]
-        if Darwin.pipe(&winchPipe) != 0 {
-            Darwin.close(socketFD)
-            throw DaemonWireError.ioError(errno)
-        }
-        setNonBlockingAndCloexec(winchPipe[0])
-        setNonBlockingAndCloexec(winchPipe[1])
-
-        let winchReadFD = winchPipe[0]
-        let winchWriteFD = winchPipe[1]
-
-        signal(SIGWINCH, SIG_IGN)
-        let bridgeQueue = DispatchQueue(label: "com.steveshi.macssh.bridge.sigwinch")
-        let sigwinchSource = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: bridgeQueue)
-        sigwinchSource.setEventHandler {
-            var byte: UInt8 = 1
-            _ = Darwin.write(winchWriteFD, &byte, 1)
-        }
-        sigwinchSource.resume()
+        try UnixSocketWire.writeFrame(fd: socketFD, kind: .streamResize, payload: initialResizePayload, timeoutMs: 5000)
+        try UnixSocketWire.writeFrame(fd: socketFD, kind: .streamRedraw, timeoutMs: 5000)
 
         // Switch streaming descriptors to non-blocking mode for full-duplex input-priority poll loop.
         setNonBlocking(STDIN_FILENO)
@@ -183,26 +248,33 @@ public enum BridgeRunner {
             pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
             pollfd(fd: STDOUT_FILENO, events: 0, revents: 0),
             pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0),
-            pollfd(fd: winchReadFD, events: Int16(POLLIN), revents: 0)
+            pollfd(fd: signalReadFD, events: Int16(POLLIN), revents: 0)
         ]
 
         var exitCode: Int32 = 0
-        var shouldExit = false
+        var shouldExit = signalState.markEnteringPollLoop()
+        if shouldExit {
+            exitCode = 143
+        }
+        var socketReadEOF = false
+        var socketWriteFailed = false
 
         while !shouldExit {
-            pollFDs[0].events = socketWriteQueue.byteCount < socketWriteHighWater ? Int16(POLLIN) : 0
+            pollFDs[0].events = (!socketWriteFailed && socketWriteQueue.byteCount < socketWriteHighWater) ? Int16(POLLIN) : 0
             pollFDs[0].revents = 0
 
             pollFDs[1].events = stdoutQueue.isEmpty ? 0 : Int16(POLLOUT)
             pollFDs[1].revents = 0
 
             var sockEvents: Int16 = 0
-            if stdoutQueue.byteCount < stdoutHighWater {
+            if !socketReadEOF && stdoutQueue.byteCount < stdoutHighWater {
                 sockEvents |= Int16(POLLIN)
             }
-            if !socketWriteQueue.isEmpty {
+            if !socketWriteFailed && !socketWriteQueue.isEmpty {
                 sockEvents |= Int16(POLLOUT)
             }
+            // Set fd = -1 when not interested in socket events so POLLHUP cannot busy-spin while draining STDOUT.
+            pollFDs[2].fd = sockEvents == 0 ? -1 : socketFD
             pollFDs[2].events = sockEvents
             pollFDs[2].revents = 0
 
@@ -219,14 +291,15 @@ public enum BridgeRunner {
 
             // Priority 1: Incoming bytes from STDIN (Ctrl+C / interactive typing must NEVER starve behind flood output).
             if (pollFDs[0].revents & Int16(POLLIN)) != 0 {
-                while socketWriteQueue.byteCount < socketWriteHighWater {
+                while !socketWriteFailed && socketWriteQueue.byteCount < socketWriteHighWater {
                     let bytesRead = Darwin.read(STDIN_FILENO, &inputBuffer, inputBuffer.count)
                     if bytesRead > 0 {
                         let chunk = Data(bytes: inputBuffer, count: bytesRead)
                         if let frame = try? UnixSocketWire.encodeFrame(kind: .streamInput, payload: chunk) {
                             socketWriteQueue.enqueue(frame)
                             if case .error = socketWriteQueue.flush(to: socketFD) {
-                                shouldExit = true
+                                socketWriteFailed = true
+                                socketWriteQueue.removeAll()
                                 break
                             }
                         }
@@ -252,19 +325,32 @@ public enum BridgeRunner {
                 break
             }
 
-            // Priority 2: SIGWINCH resize events via self-pipe.
+            // Priority 2: SIGWINCH & SIGTERM events via self-pipe.
             if (pollFDs[3].revents & Int16(POLLIN)) != 0 {
                 var sawResize = false
+                var sawTerminate = false
                 while true {
-                    let n = Darwin.read(winchReadFD, &drainScratch, drainScratch.count)
+                    let n = Darwin.read(signalReadFD, &drainScratch, drainScratch.count)
                     if n > 0 {
-                        sawResize = true
+                        for i in 0..<n {
+                            if drainScratch[i] == 2 {
+                                sawTerminate = true
+                            } else if drainScratch[i] == 1 {
+                                sawResize = true
+                            }
+                        }
                         continue
                     }
                     if n < 0 && errno == EINTR { continue }
                     break
                 }
-                if sawResize {
+                if sawTerminate {
+                    exitCode = 143
+                    drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)
+                    shouldExit = true
+                    break
+                }
+                if sawResize && !socketWriteFailed {
                     let size = queryTerminalSize()
                     let payload = UnixSocketWire.encodeResizePayload(
                         columns: size.cols,
@@ -275,16 +361,18 @@ public enum BridgeRunner {
                     if let frame = try? UnixSocketWire.encodeFrame(kind: .streamResize, payload: payload) {
                         socketWriteQueue.enqueue(frame)
                         if case .error = socketWriteQueue.flush(to: socketFD) {
-                            break
+                            socketWriteFailed = true
+                            socketWriteQueue.removeAll()
                         }
                     }
                 }
             }
 
             // Priority 3: Flush queued client->daemon frames when socket is writable.
-            if (pollFDs[2].revents & Int16(POLLOUT)) != 0 && !socketWriteQueue.isEmpty {
+            if (pollFDs[2].revents & Int16(POLLOUT)) != 0 && !socketWriteFailed && !socketWriteQueue.isEmpty {
                 if case .error = socketWriteQueue.flush(to: socketFD) {
-                    break
+                    socketWriteFailed = true
+                    socketWriteQueue.removeAll()
                 }
             }
 
@@ -298,8 +386,10 @@ public enum BridgeRunner {
             }
 
             // Priority 5: Read daemon->client frames from socket when stdout queue is below high-water mark.
-            if (pollFDs[2].revents & Int16(POLLIN)) != 0 && stdoutQueue.byteCount < stdoutHighWater {
-                var socketEOF = false
+            // Never break early on POLLHUP: keep draining socketFD until read() returns 0 so trailing
+            // output and `.streamSessionExit` (exit code) are never lost under backpressure.
+            if !socketReadEOF && stdoutQueue.byteCount < stdoutHighWater &&
+                (pollFDs[2].revents & Int16(POLLIN | POLLHUP | POLLERR)) != 0 {
                 var readThisTurn = 0
                 let maxSocketReadPerTurn = 64 * 1024
 
@@ -312,12 +402,12 @@ public enum BridgeRunner {
                         continue
                     }
                     if n == 0 {
-                        socketEOF = true
+                        socketReadEOF = true
                         break
                     }
                     if errno == EINTR { continue }
                     if errno == EAGAIN || errno == EWOULDBLOCK { break }
-                    socketEOF = true
+                    socketReadEOF = true
                     break
                 }
 
@@ -377,19 +467,21 @@ public enum BridgeRunner {
                     socketReadOffset = 0
                 }
 
-                if socketEOF && !shouldExit {
+                if socketReadEOF && !shouldExit {
                     drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)
-                    break
+                    shouldExit = true
                 }
-            } else if (pollFDs[2].revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
+            } else if (pollFDs[2].revents & Int16(POLLNVAL)) != 0 {
                 drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)
-                break
+                shouldExit = true
             }
         }
 
+        signalState.markLeavingPollLoop()
         sigwinchSource.cancel()
-        Darwin.close(winchReadFD)
-        Darwin.close(winchWriteFD)
+        sigtermSource.cancel()
+        signalWriteFDBox.requestClose()
+        Darwin.close(signalReadFD)
         TermiosGuard.shared.restore(fd: STDIN_FILENO, stdoutFD: STDOUT_FILENO)
         Darwin.close(socketFD)
         Darwin.exit(exitCode)

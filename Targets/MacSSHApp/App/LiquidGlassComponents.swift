@@ -106,7 +106,6 @@ struct TitlebarSessionTabBar: View {
                         canClose: model.localTabs.count > 1,
                         programStatusStore: tab.programStatusStore,
                         onSelect: {
-                            model.selectedLocalTabID = tab.id
                             model.sidebarSelection = .localTab(tab.id)
                         },
                         onClose: {
@@ -134,7 +133,7 @@ struct TitlebarSessionTabBar: View {
                 } else {
                     ForEach(model.openTabs) { tab in
                         let isSelected = (model.selectedTabID == tab.id) && (model.sidebarSelection == .connection(tab.connection.id))
-                        let isConnected = tab.terminalModel.status == .connected
+                        let isConnected = (tab.terminalModel.status == .connected) || tab.isTerminalActive
                         tabChip(
                             id: tab.id,
                             title: tab.title,

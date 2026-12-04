@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 
 public enum DaemonProtocol {
     public static let version: UInt32 = 1
@@ -7,11 +8,18 @@ public enum DaemonProtocol {
     public static let maxReplayByteCount: Int = 256 * 1024
     public static let maxPendingInputByteCount: Int = 256 * 1024
     public static let maxSessions: Int = 64
+    public static let maxConcurrentClients: Int = 128
+    public static let maxAttributeCount: Int = 32
+    public static let maxAttributeKeyByteCount: Int = 128
+    public static let maxAttributeValueByteCount: Int = 1024
+    public static let maxCapturedTextByteCount: Int = 1_536 * 1024
     public static let defaultColumns: UInt16 = 80
     public static let defaultRows: UInt16 = 24
     public static let maximumColumns: UInt16 = 500
     public static let maximumRows: UInt16 = 300
     public static let idleShutdownSeconds: TimeInterval = 30.0
+    public static let clientIdleTimeoutSeconds: TimeInterval = 30.0
+    public static let clientWriteStallTimeoutSeconds: TimeInterval = 5.0
 }
 
 public enum DaemonFrameKind: UInt8, Sendable {
@@ -85,10 +93,19 @@ public enum DaemonControlRequest: Codable, Sendable {
     case listSessions
     case captureSession(target: String, full: Bool, lastCommandOnly: Bool)
     case sendInput(target: String, data: Data)
-    case closeSession(target: String)
-    case detachSession(target: String)
-    case setAttributes(target: String, attributes: [String: String])
-    case shutdownIfIdle
+    case closeSession(target: String, exactMatchOnly: Bool = false)
+    case detachSession(target: String, exactMatchOnly: Bool = false)
+    case setAttributes(target: String, attributes: [String: String], exactMatchOnly: Bool = false)
+}
+
+public struct DaemonRequest: Codable, Sendable {
+    public var authToken: String?
+    public var control: DaemonControlRequest
+
+    public init(control: DaemonControlRequest, authToken: String? = nil) {
+        self.control = control
+        self.authToken = authToken
+    }
 }
 
 public enum DaemonControlResponse: Codable, Sendable {
@@ -118,8 +135,48 @@ public enum DaemonPaths {
         runDirectory.appendingPathComponent("macsshd.lock").path
     }
 
+    public static var tokenPath: String {
+        runDirectory.appendingPathComponent("macsshd.token").path
+    }
+
     public static var logPath: String {
         runDirectory.appendingPathComponent("macsshd.log").path
+    }
+
+    public static func loadAuthToken() -> String? {
+        let path = tokenPath
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == geteuid() else {
+            return nil
+        }
+
+        var buf = [UInt8](repeating: 0, count: 256)
+        var total = 0
+        while total < buf.count {
+            let n = buf.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.read(fd, base.advanced(by: total), raw.count - total)
+            }
+            if n > 0 {
+                total += n
+                continue
+            }
+            if n < 0 && errno == EINTR {
+                continue
+            }
+            break
+        }
+        guard total > 0, let str = String(bytes: buf[0..<total], encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     public static func ensureRunDirectory() throws {
@@ -127,8 +184,29 @@ public enum DaemonPaths {
         let dir = runDirectory
         if !fm.fileExists(atPath: dir.path) {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } else {
-            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        }
+
+        let dirFD = Darwin.open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else {
+            throw DaemonWireError.daemonError(
+                code: "INVALID_RUN_DIR",
+                message: "Run directory at \(dir.path) is invalid or a symlink: \(String(cString: strerror(errno)))"
+            )
+        }
+        defer { Darwin.close(dirFD) }
+
+        var st = stat()
+        guard fstat(dirFD, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR,
+              st.st_uid == geteuid() else {
+            throw DaemonWireError.daemonError(
+                code: "INVALID_RUN_DIR",
+                message: "Run directory at \(dir.path) must be a directory owned by the current user."
+            )
+        }
+
+        if (st.st_mode & 0o777) != 0o700 {
+            _ = fchmod(dirFD, 0o700)
         }
     }
 
@@ -136,21 +214,19 @@ public enum DaemonPaths {
     /// directory as the current process executable or inside `MacSSH.app/Contents/MacOS/`.
     public static func resolveExecutable(named name: String) -> String? {
         let fm = FileManager.default
-        if let mainExec = Bundle.main.executableURL {
+        if let mainExec = Bundle.main.executableURL?.resolvingSymlinksInPath() {
             let sibling = mainExec.deletingLastPathComponent().appendingPathComponent(name).path
             if fm.isExecutableFile(atPath: sibling) {
                 return sibling
             }
         }
-        // Fallback: resolve argv[0] realpath (handles symlinks like /usr/local/bin/macssh -> .../Contents/MacOS/macssh-cli)
-        if let arg0 = CommandLine.arguments.first {
-            var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
-            if realpath(arg0, &resolved) != nil {
-                let realURL = URL(fileURLWithPath: String(cString: resolved))
-                let sibling = realURL.deletingLastPathComponent().appendingPathComponent(name).path
-                if fm.isExecutableFile(atPath: sibling) {
-                    return sibling
-                }
+        // Fallback: use kernel-verified executable path via _NSGetExecutablePath + realpath
+        // (never resolves bare argv[0] against CWD).
+        if let execPath = currentProcessExecutablePath() {
+            let realURL = URL(fileURLWithPath: execPath).resolvingSymlinksInPath()
+            let sibling = realURL.deletingLastPathComponent().appendingPathComponent(name).path
+            if fm.isExecutableFile(atPath: sibling) {
+                return sibling
             }
         }
         let standardAppPath = "/Applications/MacSSH.app/Contents/MacOS/\(name)"
@@ -158,5 +234,23 @@ public enum DaemonPaths {
             return standardAppPath
         }
         return nil
+    }
+
+    private static func currentProcessExecutablePath() -> String? {
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        guard size > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(size))
+        guard _NSGetExecutablePath(&buffer, &size) == 0 else { return nil }
+        var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
+        if realpath(buffer, &resolved) != nil {
+            return decodeNullTerminatedCString(resolved)
+        }
+        return decodeNullTerminatedCString(buffer)
+    }
+
+    private static func decodeNullTerminatedCString(_ buffer: [CChar]) -> String {
+        let count = buffer.firstIndex(of: 0) ?? buffer.count
+        return String(decoding: buffer[..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }

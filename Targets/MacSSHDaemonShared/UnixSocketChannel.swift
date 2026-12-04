@@ -2,6 +2,128 @@ import Darwin
 import Dispatch
 import Foundation
 
+/// Reference-counted POSIX file descriptor wrapper ensuring `Darwin.close(fd)`
+/// executes exactly once, strictly AFTER all `DispatchSource`s monitoring `fd`
+/// have fired their cancel handlers (preventing Darwin kqueue FD-reuse races).
+public final class ManagedFD: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fd: Int32
+    private var activeSources: Int = 0
+    private var closeRequested: Bool = false
+
+    public init(_ fd: Int32) {
+        self.fd = fd
+    }
+
+    public var rawFD: Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return closeRequested ? -1 : fd
+    }
+
+    public func retainSource() {
+        lock.lock()
+        activeSources += 1
+        lock.unlock()
+    }
+
+    public func releaseSource() {
+        var fdToClose: Int32 = -1
+        lock.lock()
+        if activeSources > 0 {
+            activeSources -= 1
+        }
+        if closeRequested && activeSources == 0 && fd >= 0 {
+            fdToClose = fd
+            fd = -1
+        }
+        lock.unlock()
+        if fdToClose >= 0 {
+            Darwin.close(fdToClose)
+        }
+    }
+
+    public func requestClose() {
+        var fdToClose: Int32 = -1
+        lock.lock()
+        closeRequested = true
+        if activeSources == 0 && fd >= 0 {
+            fdToClose = fd
+            fd = -1
+        }
+        lock.unlock()
+        if fdToClose >= 0 {
+            Darwin.close(fdToClose)
+        }
+    }
+
+    deinit {
+        if fd >= 0 {
+            Darwin.close(fd)
+        }
+    }
+}
+
+/// Asynchronously reaps spawned child processes (`macsshd`, killed PTY children)
+/// via `DispatchSourceProcess` without parking background threads or leaving zombies.
+public final class ProcessReaper: @unchecked Sendable {
+    public static let shared = ProcessReaper()
+
+    private let queue = DispatchQueue(label: "com.steveshi.macssh.process-reaper", qos: .background)
+    private var activeSources: [pid_t: DispatchSourceProcess] = [:]
+
+    private init() {}
+
+    public func reap(pid: pid_t) {
+        guard pid > 0 else { return }
+        queue.async { [self] in
+            if Self.tryReapNonBlocking(pid: pid) {
+                return
+            }
+            guard activeSources[pid] == nil else { return }
+
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+            activeSources[pid] = source
+
+            var reaped = false
+            source.setEventHandler { [weak self] in
+                guard !reaped else { return }
+                reaped = true
+                if !Self.tryReapNonBlocking(pid: pid) {
+                    var status: Int32 = 0
+                    var rc: pid_t
+                    repeat {
+                        rc = waitpid(pid, &status, 0)
+                    } while rc < 0 && errno == EINTR
+                }
+                self?.activeSources.removeValue(forKey: pid)
+                source.cancel()
+            }
+            source.setCancelHandler { [weak self] in
+                self?.activeSources.removeValue(forKey: pid)
+            }
+            source.resume()
+
+            // Re-check after arming EVFILT_PROC to close any race if process already exited.
+            if !reaped, Self.tryReapNonBlocking(pid: pid) {
+                reaped = true
+                activeSources.removeValue(forKey: pid)
+                source.cancel()
+            }
+        }
+    }
+
+    @discardableResult
+    private static func tryReapNonBlocking(pid: pid_t) -> Bool {
+        var status: Int32 = 0
+        var rc: pid_t
+        repeat {
+            rc = waitpid(pid, &status, WNOHANG)
+        } while rc < 0 && errno == EINTR
+        return rc == pid || (rc < 0 && errno == ECHILD)
+    }
+}
+
 public enum DaemonWireError: Error, LocalizedError, Sendable {
     case socketCreationFailed(Int32)
     case connectionFailed(String)
@@ -173,10 +295,21 @@ public enum UnixSocketWire {
         return (kind, payload)
     }
 
-    public static func writeControlRequest(fd: Int32, _ request: DaemonControlRequest, timeoutMs: Int32? = nil) throws {
+    public static func writeRequest(fd: Int32, _ request: DaemonRequest, timeoutMs: Int32? = nil) throws {
         let encoder = JSONEncoder()
         let data = try encoder.encode(request)
         try writeFrame(fd: fd, kind: .controlRequest, payload: data, timeoutMs: timeoutMs)
+    }
+
+    public static func writeControlRequest(
+        fd: Int32,
+        _ request: DaemonControlRequest,
+        authToken: String? = nil,
+        timeoutMs: Int32? = nil
+    ) throws {
+        let resolvedToken = authToken ?? DaemonPaths.loadAuthToken()
+        let envelope = DaemonRequest(control: request, authToken: resolvedToken)
+        try writeRequest(fd: fd, envelope, timeoutMs: timeoutMs)
     }
 
     public static func writeControlResponse(fd: Int32, _ response: DaemonControlResponse, timeoutMs: Int32? = nil) throws {
@@ -185,9 +318,13 @@ public enum UnixSocketWire {
         try writeFrame(fd: fd, kind: .controlResponse, payload: data, timeoutMs: timeoutMs)
     }
 
-    public static func decodeControlRequest(_ data: Data) throws -> DaemonControlRequest {
+    public static func decodeRequest(_ data: Data) throws -> DaemonRequest {
         let decoder = JSONDecoder()
-        return try decoder.decode(DaemonControlRequest.self, from: data)
+        return try decoder.decode(DaemonRequest.self, from: data)
+    }
+
+    public static func decodeControlRequest(_ data: Data) throws -> DaemonControlRequest {
+        try decodeRequest(data).control
     }
 
     public static func decodeControlResponse(_ data: Data) throws -> DaemonControlResponse {
@@ -254,12 +391,13 @@ public enum UnixSocketWire {
             if n < 0 {
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
-                    if let deadlineNs, DispatchTime.now().uptimeNanoseconds >= deadlineNs {
-                        throw DaemonWireError.ioError(ETIMEDOUT)
-                    }
                     let waitMs: Int32
                     if let deadlineNs {
-                        let remainingNs = deadlineNs - DispatchTime.now().uptimeNanoseconds
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        if now >= deadlineNs {
+                            throw DaemonWireError.ioError(ETIMEDOUT)
+                        }
+                        let remainingNs = deadlineNs - now
                         waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
                     } else {
                         waitMs = 100
@@ -293,12 +431,13 @@ public enum UnixSocketWire {
                 }
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
-                    if let deadlineNs, DispatchTime.now().uptimeNanoseconds >= deadlineNs {
-                        throw DaemonWireError.ioError(ETIMEDOUT)
-                    }
                     let waitMs: Int32
                     if let deadlineNs {
-                        let remainingNs = deadlineNs - DispatchTime.now().uptimeNanoseconds
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        if now >= deadlineNs {
+                            throw DaemonWireError.ioError(ETIMEDOUT)
+                        }
+                        let remainingNs = deadlineNs - now
                         waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
                     } else {
                         waitMs = 100
@@ -349,7 +488,9 @@ public enum UnixSocketWire {
         var tv = timeval(tv_sec: 5, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        try writeControlRequest(fd: fd, request, timeoutMs: 5000)
+        // Reload auth token AFTER connectToDaemon succeeds so auto-started daemon's fresh token is used.
+        let token = DaemonPaths.loadAuthToken()
+        try writeControlRequest(fd: fd, request, authToken: token, timeoutMs: 5000)
         let (kind, payload) = try readFrame(fd: fd, timeoutMs: 5000)
         guard kind == .controlResponse else {
             throw DaemonWireError.invalidFrame
@@ -415,8 +556,36 @@ public enum UnixSocketWire {
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
         posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, DaemonPaths.logPath, O_WRONLY | O_CREAT | O_APPEND, 0o600)
-        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, DaemonPaths.logPath, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+
+        var openedLogFD: Int32 = -1
+        let candidateLogFD = Darwin.open(
+            DaemonPaths.logPath,
+            O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC,
+            0o600
+        )
+        if candidateLogFD >= 0 {
+            var st = stat()
+            if fstat(candidateLogFD, &st) == 0,
+               (st.st_mode & S_IFMT) == S_IFREG,
+               st.st_uid == geteuid() {
+                openedLogFD = candidateLogFD
+            } else {
+                Darwin.close(candidateLogFD)
+            }
+        }
+        defer {
+            if openedLogFD >= 0 {
+                Darwin.close(openedLogFD)
+            }
+        }
+
+        if openedLogFD >= 3 {
+            posix_spawn_file_actions_adddup2(&fileActions, openedLogFD, STDOUT_FILENO)
+            posix_spawn_file_actions_adddup2(&fileActions, openedLogFD, STDERR_FILENO)
+        } else {
+            posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+            posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        }
 
         let cPath = strdup(daemonPath)
         defer { free(cPath) }
@@ -437,5 +606,6 @@ public enum UnixSocketWire {
         guard rc == 0 else {
             throw DaemonWireError.connectionFailed("posix_spawn failed with code \(rc)")
         }
+        ProcessReaper.shared.reap(pid: pid)
     }
 }

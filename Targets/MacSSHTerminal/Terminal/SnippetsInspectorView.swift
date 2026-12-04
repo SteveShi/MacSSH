@@ -76,7 +76,7 @@ struct SnippetsInspectorView: View {
                     Image(systemName: "curlybraces")
                         .font(.system(size: 28))
                         .foregroundStyle(.tertiary)
-                    Text(searchText.isEmpty ? String(localized: "No Snippets") : String(localized: "没有匹配的代码片段"))
+                    Text(searchText.isEmpty ? String(localized: "No Snippets") : String(localized: "No Matching Snippets"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

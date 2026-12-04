@@ -98,13 +98,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
             if !connection.usePublicKey,
                let password = KeychainStore.loadPassword(account: connection.keychainAccount),
                !password.isEmpty {
-                let uuidStr = connection.id.uuidString
-                let scriptPath = NSTemporaryDirectory() + "macssh_\(uuidStr).exp"
-                let pwdPath = NSTemporaryDirectory() + "macssh_\(uuidStr).pwd"
+                // Use a fresh per-launch UUID so primary & split panes never collide on temp auth files.
+                let launchToken = UUID().uuidString
+                let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macssh_\(launchToken).exp")
+                let pwdURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macssh_\(launchToken).pwd")
+                let scriptPath = scriptURL.path
+                let pwdPath = pwdURL.path
 
                 do {
-                    try password.write(toFile: pwdPath, atomically: true, encoding: .utf8)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwdPath)
+                    try ConnectionsStore.writeSecureAtomically(Data(password.utf8), to: pwdURL, directoryPermissions: nil)
                 } catch {
                     // SECURITY: never continue with a half-prepared plaintext
                     // password file. Remove any partial file and fall back to
@@ -116,6 +118,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     return config
                 }
 
+                // Host key verification is already enforced by KnownHostsStore before launching Ghostty.
+                // Use StrictHostKeyChecking=yes and `--` + `-l user` to prevent option injection.
                 let expectScript = """
                 #!/usr/bin/expect -f
                 log_user 0
@@ -127,10 +131,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
                 file delete -force \(Self.tclQuoted(pwdPath))
                 file delete -force [info script]
                 set timeout 30
-                # accept-new: trust unknown hosts (TOFU) but ALWAYS reject changed keys
-                spawn /usr/bin/ssh -p \(connection.port) -o StrictHostKeyChecking=accept-new \(Self.tclQuoted("\(connection.username)@\(connection.host)"))
+                spawn /usr/bin/ssh -p \(connection.port) -o StrictHostKeyChecking=yes -l \(Self.tclQuoted(connection.username)) -- \(Self.tclQuoted(connection.host))
                 expect {
-                    -nocase "*yes/no*" { send -- "yes\\r"; exp_continue }
                     -nocase "*assword:*" { send -- "$pwd\\r" }
                     timeout {}
                     eof { exit }
@@ -140,7 +142,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                 interact
                 """
                 do {
-                    try expectScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+                    try ConnectionsStore.writeSecureAtomically(Data(expectScript.utf8), to: scriptURL, directoryPermissions: nil)
                     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptPath)
                 } catch {
                     NSLog("[MacSSH] Failed to write expect script; falling back to interactive ssh: \(error)")
@@ -177,26 +179,27 @@ struct GhosttyTerminalView: NSViewRepresentable {
     }
 
     /// Builds the plain (non-expect) ssh command line.
-    /// SECURITY: uses `StrictHostKeyChecking=accept-new` — unknown hosts are
-    /// trusted once (TOFU), but changed host keys always abort the connection.
-    private static func sshCommand(for connection: SSHConnection, keyPath: String?) -> String {
+    /// SECURITY: uses `StrictHostKeyChecking=yes` (host key is verified upfront via
+    /// KnownHostsStore) and `-l <user> -- <host>` to prevent OpenSSH option injection.
+    static func sshCommand(for connection: SSHConnection, keyPath: String?) -> String {
         var commandParts = ["/usr/bin/ssh"]
         commandParts.append("-p")
         commandParts.append("\(connection.port)")
         commandParts.append("-o")
-        commandParts.append("StrictHostKeyChecking=accept-new")
+        commandParts.append("StrictHostKeyChecking=yes")
         if let keyPath, !keyPath.isEmpty {
             commandParts.append("-i")
             commandParts.append(shellQuoted(keyPath))
         }
-        commandParts.append(shellQuoted("\(connection.username)@\(connection.host)"))
+        commandParts.append("-l")
+        commandParts.append(shellQuoted(connection.username))
+        commandParts.append("--")
+        commandParts.append(shellQuoted(connection.host))
         return commandParts.joined(separator: " ")
     }
 
     func makeNSView(context: Context) -> GhosttySurfaceView {
         // If the tab already has a cached surface, return it directly.
-        // This is the hot path: SwiftUI called makeNSView again due to
-        // a state change elsewhere, but the surface is already alive.
         if let cached = tab?.cachedSurface {
             return cached
         }
@@ -204,10 +207,18 @@ struct GhosttyTerminalView: NSViewRepresentable {
         let config = configuration
         let surface = GhosttySurfaceView(config: config)
         tab?.cachedSurface = surface
-        Self.applyTerminalConfig(to: surface, fontName: settings.fontName, fontSize: settings.fontSize, theme: settings.theme, vibrancyEnabled: settings.vibrancyEnabled)
+        Self.applyTerminalConfig(
+            to: surface,
+            fontName: settings.fontName,
+            fontSize: settings.fontSize,
+            theme: settings.theme,
+            vibrancyEnabled: settings.vibrancyEnabled,
+            connectionTheme: tab?.connection.themeName,
+            appSettings: settings
+        )
         
         if let tab = self.tab {
-            tab.configureSurfaceEvents(for: surface)
+            tab.configureSurfaceEvents(for: surface, isSplitSurface: false)
             setupMenuBuilder(for: surface, sshTab: tab, localTab: nil)
         }
         
@@ -215,22 +226,33 @@ struct GhosttyTerminalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: GhosttySurfaceView, context: Context) {
-        // Only push a config update when appearance settings actually changed —
-        // updateNSView fires on every SwiftUI diff and applying the config is
-        // expensive (temp file write + ghostty config rebuild).
         let coordinator = context.coordinator
         let currentTheme = settings.theme
         let currentVibrancy = settings.vibrancyEnabled
         let currentDark = settings.selectedDarkThemeName
         let currentLight = settings.selectedLightThemeName
         let currentIsDark = settings.isDarkMode
+        let currentConnectionTheme = tab?.connection.themeName
+        // Skip first updateNSView right after makeNSView when nothing actually changed.
+        if coordinator.lastFontName == nil {
+            coordinator.lastFontName = settings.fontName
+            coordinator.lastFontSize = settings.fontSize
+            coordinator.lastTheme = currentTheme
+            coordinator.lastIsDark = currentIsDark
+            coordinator.lastDarkTheme = currentDark
+            coordinator.lastLightTheme = currentLight
+            coordinator.lastVibrancyEnabled = currentVibrancy
+            coordinator.lastConnectionTheme = currentConnectionTheme
+            return
+        }
         guard coordinator.lastFontName != settings.fontName
                 || coordinator.lastFontSize != settings.fontSize
                 || coordinator.lastTheme != currentTheme
                 || coordinator.lastIsDark != currentIsDark
                 || coordinator.lastDarkTheme != currentDark
                 || coordinator.lastLightTheme != currentLight
-                || coordinator.lastVibrancyEnabled != currentVibrancy else { return }
+                || coordinator.lastVibrancyEnabled != currentVibrancy
+                || coordinator.lastConnectionTheme != currentConnectionTheme else { return }
         coordinator.lastFontName = settings.fontName
         coordinator.lastFontSize = settings.fontSize
         coordinator.lastTheme = currentTheme
@@ -238,12 +260,14 @@ struct GhosttyTerminalView: NSViewRepresentable {
         coordinator.lastDarkTheme = currentDark
         coordinator.lastLightTheme = currentLight
         coordinator.lastVibrancyEnabled = currentVibrancy
+        coordinator.lastConnectionTheme = currentConnectionTheme
         Self.applyTerminalConfig(
             to: nsView,
             fontName: settings.fontName,
             fontSize: settings.fontSize,
             theme: currentTheme,
             vibrancyEnabled: currentVibrancy,
+            connectionTheme: currentConnectionTheme,
             appSettings: settings
         )
     }
@@ -256,6 +280,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         var lastDarkTheme: String?
         var lastLightTheme: String?
         var lastVibrancyEnabled: Bool?
+        var lastConnectionTheme: String?
     }
 
     func makeCoordinator() -> TerminalConfigCoordinator {
@@ -281,9 +306,12 @@ struct GhosttyTerminalView: NSViewRepresentable {
         appSettings: AppSettings? = nil
     ) {
         guard !fontName.isEmpty else { return }
+        let safeFontName = sanitizeConfigScalar(fontName)
         var lines: [String] = [
+            "clipboard-read = ask",
+            "clipboard-write = ask",
             "font-family = \"\"",
-            "font-family = \"\(fontName)\"",
+            "font-family = \"\(safeFontName)\"",
             "window-padding-x = 10",
             "window-padding-y = 8",
             "window-padding-balance = true",
@@ -331,12 +359,12 @@ struct GhosttyTerminalView: NSViewRepresentable {
             preferredLightTheme: currentSettings.selectedLightThemeName
         )
 
-        let bgHex = resolvedTheme.background.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let fgHex = resolvedTheme.foreground.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let cursorHex = (resolvedTheme.cursorColor ?? (isDark ? ThemeColors.darkCursorHex : ThemeColors.lightCursorHex)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let cursorTxtHex = (resolvedTheme.cursorText ?? (isDark ? ThemeColors.darkCursorTextHex : ThemeColors.lightCursorTextHex)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let selBgHex = (resolvedTheme.selectionBackground ?? (isDark ? ThemeColors.darkSelectionBgHex : ThemeColors.lightSelectionBgHex)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        let selFgHex = (resolvedTheme.selectionForeground ?? (isDark ? ThemeColors.darkSelectionFgHex : ThemeColors.lightSelectionFgHex)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        let bgHex = sanitizeHex(resolvedTheme.background)
+        let fgHex = sanitizeHex(resolvedTheme.foreground)
+        let cursorHex = sanitizeHex(resolvedTheme.cursorColor ?? (isDark ? ThemeColors.darkCursorHex : ThemeColors.lightCursorHex))
+        let cursorTxtHex = sanitizeHex(resolvedTheme.cursorText ?? (isDark ? ThemeColors.darkCursorTextHex : ThemeColors.lightCursorTextHex))
+        let selBgHex = sanitizeHex(resolvedTheme.selectionBackground ?? (isDark ? ThemeColors.darkSelectionBgHex : ThemeColors.lightSelectionBgHex))
+        let selFgHex = sanitizeHex(resolvedTheme.selectionForeground ?? (isDark ? ThemeColors.darkSelectionFgHex : ThemeColors.lightSelectionFgHex))
 
         lines.append("background = #\(bgHex)")
         lines.append("foreground = #\(fgHex)")
@@ -346,7 +374,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         lines.append("selection-foreground = #\(selFgHex)")
 
         for (idx, color) in resolvedTheme.palette {
-            let colorHex = color.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            let colorHex = sanitizeHex(color)
             lines.append("palette = \(idx)=#\(colorHex)")
         }
 
@@ -396,9 +424,23 @@ struct GhosttyTerminalView: NSViewRepresentable {
     static func cleanupStaleAuthFiles() {
         let tmp = NSTemporaryDirectory()
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: tmp) else { return }
-        for name in names where name.hasPrefix("macssh_") && (name.hasSuffix(".pwd") || name.hasSuffix(".exp")) {
+        for name in names where
+            (name.hasPrefix("macssh_") && (name.hasSuffix(".pwd") || name.hasSuffix(".exp"))) ||
+            (name.hasPrefix("macssh_restore_") && name.hasSuffix(".txt")) {
             try? FileManager.default.removeItem(atPath: tmp + name)
         }
+    }
+
+    private static func sanitizeConfigScalar(_ value: String) -> String {
+        value.replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\"", with: "")
+    }
+
+    private static func sanitizeHex(_ value: String) -> String {
+        let clean = value.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\r\n"))
+        let filtered = String(clean.filter { $0.isHexDigit }.prefix(6))
+        return filtered.count == 6 ? filtered : "000000"
     }
 
     private static func shellQuoted(_ value: String) -> String {
@@ -472,6 +514,12 @@ func setupMenuBuilder(for surface: GhosttySurfaceView, sshTab: SessionTab? = nil
         let splitUp = NSMenuItem(title: String(localized: "Split Up"), action: #selector(TerminalMenuHandler.splitUpAction(_:)), keyEquivalent: "")
         splitUp.target = handler
         menu.addItem(splitUp)
+
+        if handler.sshTab?.isSplit == true || handler.localTab?.isSplit == true {
+            let closeSplit = NSMenuItem(title: String(localized: "Close Split"), action: #selector(TerminalMenuHandler.closeSplitAction(_:)), keyEquivalent: "")
+            closeSplit.target = handler
+            menu.addItem(closeSplit)
+        }
         
         menu.addItem(NSMenuItem.separator())
         
@@ -497,7 +545,7 @@ func setupMenuBuilder(for surface: GhosttySurfaceView, sshTab: SessionTab? = nil
         changeTabTitle.target = handler
         menu.addItem(changeTabTitle)
         
-        if handler.localTab != nil && AppSettings().keepLocalSessionsAlive {
+        if handler.localTab?.isDaemonBacked == true {
             let detachItem = NSMenuItem(title: String(localized: "Detach to Background"), action: #selector(TerminalMenuHandler.detachToBackgroundAction(_:)), keyEquivalent: "")
             detachItem.target = handler
             menu.addItem(detachItem)
@@ -522,12 +570,6 @@ func setupMenuBuilder(for surface: GhosttySurfaceView, sshTab: SessionTab? = nil
             menu.addItem(autoFillItem)
         }
         
-        let servicesItem = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
-        let servicesSubmenu = NSMenu()
-        NSApp.servicesMenu = servicesSubmenu
-        servicesItem.submenu = servicesSubmenu
-        menu.addItem(servicesItem)
-        
         return menu
     }
 }
@@ -536,8 +578,8 @@ func setupMenuBuilder(for surface: GhosttySurfaceView, sshTab: SessionTab? = nil
 @MainActor
 final class TerminalMenuHandler: NSObject {
     weak var surface: GhosttySurfaceView?
-    let sshTab: SessionTab?
-    let localTab: LocalTerminalTab?
+    weak var sshTab: SessionTab?
+    weak var localTab: LocalTerminalTab?
     
     init(surface: GhosttySurfaceView, sshTab: SessionTab? = nil, localTab: LocalTerminalTab? = nil) {
         self.surface = surface
@@ -563,6 +605,11 @@ final class TerminalMenuHandler: NSObject {
     @objc func splitUpAction(_ sender: Any) {
         sshTab?.split(direction: .up)
         localTab?.split(direction: .up)
+    }
+
+    @objc func closeSplitAction(_ sender: Any) {
+        sshTab?.closeSplit()
+        localTab?.closeSplit()
     }
     
     @objc func resetAction(_ sender: Any) {
@@ -595,6 +642,7 @@ final class TerminalMenuHandler: NSObject {
                 sshTab?.customTitle = val
                 localTab?.name = val
                 localTab?.hasCustomUserTitle = true
+                AppModel.shared?.persistTabs()
             }
         }
     }

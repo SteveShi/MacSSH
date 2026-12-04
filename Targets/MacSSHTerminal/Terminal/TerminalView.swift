@@ -17,7 +17,7 @@ struct TerminalView: View {
         @Bindable var tab = self.tab
 
         VStack(spacing: 0) {
-            if (model.status == .idle || model.status == .failed(model.lastErrorMessage)) && !tab.isTerminalActive {
+            if !tab.isTerminalActive && (model.status == .idle || model.status == .connecting || model.status == .failed(model.lastErrorMessage)) {
                 unconnectedPromptView
             } else {
                 let mainTerminal = GhosttyTerminalView(tab: tab, settings: settings)
@@ -43,7 +43,7 @@ struct TerminalView: View {
                 connection: tab.connection,
                 status: model.status,
                 metrics: model.metrics,
-                connectedAt: tab.connectedAt,
+                connectedAt: model.connectedAt ?? tab.connectedAt,
                 isDarkMode: settings.isDarkMode,
                 isTerminalRunning: tab.isTerminalActive,
                 programStatusStore: tab.programStatusStore
@@ -54,14 +54,26 @@ struct TerminalView: View {
             tab.cachedSurface?.setOccluded(false)
             tab.splitSurface?.setOccluded(false)
             tab.programStatusStore.acknowledgeDoneStatuses()
+            updateMonitoringVisibility()
         }
         .onDisappear {
             tab.cachedSurface?.setOccluded(true)
             tab.splitSurface?.setOccluded(true)
+            model.setMonitoringVisible(false)
+        }
+        .onChange(of: tab.showInspector) { _, _ in
+            updateMonitoringVisibility()
+        }
+        .onChange(of: tab.inspectorTab) { _, _ in
+            updateMonitoringVisibility()
+        }
+        .onChange(of: model.hostKeyVerifiedToken) { _, newToken in
+            guard newToken != nil else { return }
+            appModel.requestReconnect(connectionID: tab.connection.id)
         }
         .navigationTitle("")
         .inspector(isPresented: $tab.showInspector) {
-            InspectorContentView(tab: tab, appModel: appModel)
+            InspectorContentView(tab: tab, settings: settings, appModel: appModel)
         }
         .inspectorColumnWidth(min: 280, ideal: 340, max: 600)
         .toolbar {
@@ -85,8 +97,9 @@ struct TerminalView: View {
                 model.trustHostKeyAndConnect()
             }
             Button(String(localized: "Cancel"), role: .cancel) {
-                model.hostKeyPrompt = nil
-                model.status = .idle
+                model.cancelHostKeyPrompt()
+                tab.cachedSurface = nil
+                tab.isProcessExited = true
             }
         } message: {
             Text(hostKeyPromptMessage)
@@ -159,23 +172,31 @@ struct TerminalView: View {
 
     // MARK: - Actions
 
-    private func startConnection() {
+    private func updateMonitoringVisibility() {
+        model.setMonitoringVisible(tab.showInspector && tab.inspectorTab == .monitor)
+    }
+
+    private func startConnection(forceReconnect: Bool = false) {
         tab.isProcessExited = false
         tab.connectedAt = Date()
         model.appModel = appModel
+        model.settings = settings
+        model.sftpViewModel.settings = settings
         if !appModel.openTabs.contains(where: { $0.id == tab.id }) {
             appModel.openTabs.append(tab)
             appModel.selectedTabID = tab.id
         }
-        model.connect()
-        appModel.requestReconnect(connectionID: tab.connection.id)
+        if forceReconnect {
+            tab.cachedSurface = nil
+            tab.closeSplit()
+            model.reconnect()
+        } else {
+            model.connect()
+        }
     }
 
     private func stopConnection() {
-        model.disconnect()
-        tab.cachedSurface = nil
-        tab.isProcessExited = true
-        tab.closeSplit()
+        appModel.requestDisconnectTab(tab, settings: settings)
     }
 
     // MARK: - Toolbar Buttons
@@ -195,11 +216,20 @@ struct TerminalView: View {
             .disabled(model.status == .connecting)
         } else {
             Button {
-                startConnection()
+                startConnection(forceReconnect: true)
             } label: {
                 Label(String(localized: "Reconnect"), systemImage: "arrow.clockwise")
             }
             .help(String(localized: "Restart Terminal Session"))
+
+            if tab.isSplit {
+                Button {
+                    tab.closeSplit()
+                } label: {
+                    Label(String(localized: "Close Split"), systemImage: "xmark.square")
+                }
+                .help(String(localized: "Close Split Pane"))
+            }
 
             Button {
                 stopConnection()
@@ -229,10 +259,10 @@ struct TerminalView: View {
     private var hostKeyPromptMessage: String {
         guard let prompt = model.hostKeyPrompt else { return "" }
         switch prompt.status {
-        case .notFound:
-            return String(localized: "The authenticity of \(prompt.host) can't be established. Do you want to trust this host key and continue?")
-        case .mismatch:
-            return String(localized: "WARNING: The host key for \(prompt.host) has changed. This could indicate a security issue. Only continue if you trust the new key.")
+        case .notFound(let fingerprint):
+            return String(localized: "The authenticity of \(prompt.host) can't be established.\n\nFingerprint: \(fingerprint)\n\nDo you want to trust this host key and continue?")
+        case .mismatch(let fingerprint):
+            return String(localized: "WARNING: The host key for \(prompt.host) has changed.\n\nNew fingerprint: \(fingerprint)\n\nThis could indicate a man-in-the-middle attack. Only continue if you verified the new key.")
         }
     }
 
@@ -240,7 +270,9 @@ struct TerminalView: View {
         Binding(
             get: { model.hostKeyPrompt != nil },
             set: { newValue in
-                if !newValue { model.hostKeyPrompt = nil }
+                if !newValue {
+                    model.cancelHostKeyPrompt()
+                }
             }
         )
     }

@@ -1,3 +1,60 @@
+## [2.4.6] - 2026-12-05
+
+### Security
+- **Cloud Sync Encryption Persistence & Transport Hardening**: Fixed a critical bug where `syncEncryptData` was omitted from `AppSettings.save()`, preventing silent plaintext uploads after restart. Switched sync requests to ephemeral `URLSession` (no disk cache), rejected unencrypted remote payloads when encryption is enabled, validated Gist IDs, masked GitHub PATs with `SecureField`, and handled truncated >1 MB Gist responses.
+- **Per-Launch Random Auth Token for `macsshd` IPC**: `macsshd` now generates a 256-bit random token (`0o600` inside `0o700` run dir) verified in constant time on every client connection, preventing unauthorized same-UID terminal hijacking and TCC inheritance. Scrubbed inherited daemon secrets and `DYLD_*` from spawned sessions.
+- **SSH, SFTP & URL Scheme Hardening**:
+  - Blocked SFTP multi-file download path traversal and fixed `SSH2Kit` `SFTPService.upload()` partial-write data corruption and `KnownHostsStore` non-standard `[host]:port` formatting.
+  - Enforced `KnownHostsStore` host-key verification with SHA-256 fingerprint display before launching interactive Ghostty SSH PTY (`StrictHostKeyChecking=yes`), and added `-l <user> -- <host>` + strict username/host validation + external `macssh://` URL confirmation to prevent OpenSSH option injection.
+  - Eliminated world-readable TOCTOU windows on `connections.json`, `snippets.json`, session history, and temp auth files (using per-launch UUIDs to avoid split-pane collisions).
+  - Marked copied passwords as concealed/transient on `NSPasteboard` with 45-second auto-clear.
+- **Terminal Engine Security (`MactermKit 1.0.36`)**:
+  - Enforced explicit `clipboard-read = ask` and `clipboard-write = ask` defaults (no silent OSC 52 clipboard overwrites or `~/.config/ghostty/config` inheritance), eliminated clipboard modal UAF & implicit persistent grants, sanitized theme config directives, and prevented `file://` URL clicks from executing scripts/bundles.
+
+### Fixed
+- **Deadlocks, Crashes & Memory Leaks**:
+  - Fixed `TerminalMenuHandler` strong reference cycle that leaked every closed/detached local tab's Metal surface and PTY forever.
+  - Fixed `macsshd` `lockFD` missing `O_CLOEXEC`, single-slow-client backpressure deadlock (all-clients pause + 5s write-stall watchdog), `ScreenRenderer` crash on `capture --last` after `clear` (`\x1b[3J`), unbounded CSI `SU`/`SD` loop DoS, `DispatchSource` FD-reuse races, zombie child reaping, `DaemonPaths.resolveExecutable` CWD hijacking, `PTYSession.resolveCommand` shell injection, and `UnixSocketWire` timeout underflow.
+  - Fixed `SSH2Kit 1.3.33` `send()` reentrancy UAF, `rollback()` dangling channel, `libssh2_exit()` refcount underflow, `executeCommand` stderr window deadlock, `SO_NOSIGPIPE`, and cooperative thread-pool blocking.
+  - Fixed `MactermKit 1.0.36` `GhosttySurfaceView.deinit` UAF/ABA, `ScrollMods` ABI bitfield, CJK IME positioning/selection, `isReadOnly` enforcement, and `NSApp.servicesMenu` clobbering.
+- **Sidebar, Inspector & Settings Fixes**:
+  - Editing a connection now immediately updates open/cached tabs; deleting a connection cleanly disconnects, releases resources, and removes its Keychain password.
+  - Fixed sidebar mode switching, double-click to connect, status indicators respecting `isTerminalActive`, `Cmd+R` / Reconnect restoring `SSHSession` (SFTP + Monitor), SSH split pane closing, local split directions, and local tab rename persistence.
+  - Fixed SFTP `goUp()` POSIX path resolution, `.loading` wedge on OSC 7, live `showHiddenFiles`/`overwriteExistingFiles` updates, and Snippets targeting active split panes with bracketed paste.
+  - Fixed macOS/Alpine/locale System Monitor metrics (disk, memory, uptime, CPU normalization), paused background polling when hidden, and honored `scrollbackHistoryLimit`, `shellIntegrationEnabled`, `confirmBeforeDisconnect`, per-connection themes, and inspector visibility preferences.
+
+### Performance
+- Moved 600,000-round PBKDF2 sync encryption/decryption off `@MainActor`, cached `availableFonts`, eliminated redundant Ghostty config reloads, replaced `ScreenRenderer` quadratic scrollback eviction with an O(1) ring buffer offloaded off `registry.queue`, and removed unused `MSDisplayLink` dependency from `MactermKit`.
+
+---
+
+### Chinese
+### 安全加固
+- **云同步加密持久化与传输加固**：修复 `AppSettings.save()` 遗漏 `syncEncryptData` 导致重启后静默明文上传主机配置的高危缺陷；切换无磁盘缓存的 `ephemeral` 会话，开启加密时拒绝静默降级接收明文，校验 Gist ID 格式，将 GitHub PAT 改为密文输入框，并支持大于 1 MB 的 Gist 截断拉取。
+- **`macsshd` IPC 每启动随机令牌鉴权**：守护进程启动时在 `0o700` 目录生成 `0o600` 256 位随机令牌，所有客户端连接首帧常量时间验签，防止同 UID 任意进程劫持终端与继承 TCC 权限；清理守护进程继承的敏感环境变量与 `DYLD_*`。
+- **SSH / SFTP 与外部 URL 安全修复**：
+  - 修复 SFTP 批量下载路径穿越、修复 `SSH2Kit` `SFTPService.upload()` 短写静默数据损坏与 `KnownHostsStore` 丢失非 22 端口的问题。
+  - 统一先经 `KnownHostsStore` 校验并展示 SHA-256 指纹再启动 Ghostty 交互式 SSH 终端（启用 `StrictHostKeyChecking=yes`），并通过 `-l <user> -- <host>`、用户名/主机名严格校验与 `macssh://` 外部链接弹窗确认消除 OpenSSH 参数注入风险。
+  - 消除 `connections.json`、`snippets.json`、本地历史及临时认证文件的 `0644 -> 0600` 权限时间窗，分屏使用独立随机临时文件名；复制密码标记系统隐私/瞬态属性并在 45 秒后自动清空。
+- **终端引擎安全（`MactermKit 1.0.36`）**：
+  - 强制内置 `clipboard-read = ask` 与 `clipboard-write = ask`（禁止 OSC 52 静默覆写剪贴板，不再继承用户外部 `~/.config/ghostty/config`），修复剪贴板确认弹窗 UAF 与隐式持久授权，过滤主题配置换行注入，并阻止点击 `file://` 路径直接执行本地脚本或应用包。
+
+### 修复
+- **死锁、崩溃与内存泄漏**：
+  - 修复 `TerminalMenuHandler` 强引用环，彻底解决所有关闭/分离的本地终端标签永久泄漏 Metal Surface 与 PTY 的问题。
+  - 修复 `macsshd` 锁文件缺 `O_CLOEXEC` 导致的重启永久锁死、单慢客户端 512 KB 背压永久冻结 PTY（改为全客户端背压暂停 + 5 秒写停滞看门狗）、`clear`（`\x1b[3J`）后 `capture --last` 越界崩溃、CSI `SU`/`SD` 无限循环 DoS、`DispatchSource` FD 复用竞态、僵尸子进程回收、`macssh` CLI 当前目录劫持、`resolveCommand` 命令注入及超时 `UInt64` 下溢崩溃。
+  - 升级 `SSH2Kit 1.3.33` 修复 `send()` 重入 UAF、`rollback()` 悬空通道、`libssh2_exit()` 引用计数下溢、`executeCommand` stderr 窗口死锁、`SO_NOSIGPIPE` 缺失及协作线程池阻塞。
+  - 升级 `MactermKit 1.0.36` 修复 `GhosttySurfaceView.deinit` UAF/ABA、`ScrollMods` 位域 ABI、CJK 输入法定位/选区错位、`isReadOnly` 绕过及右键覆盖全局 `NSApp.servicesMenu`。
+- **侧边栏、右侧面板与设置项**：
+  - 编辑主机即时刷新已打开/缓存标签，删除主机同步断开连接并清理孤儿 Keychain 密码。
+  - 修复侧边栏模式切换错位、支持双击直连、状态绿条纳入交互终端状态、`Cmd+R`/重连同步恢复 SFTP 与系统监控、SSH 分屏支持关闭且子分屏退出不影响主标签、本地分屏支持全部方向、重命名标签持久化保存。
+  - 修复 SFTP `goUp()` 路径解析与 OSC 7 并发卡死、设置项热更新、Snippets 面向当前聚焦分屏并使用括号粘贴。
+  - 修复 macOS/Alpine/非英语区域系统监控指标失真（磁盘、内存、运行时间、多核 CPU 归一化），面板隐藏时停止后台轮询，并让 `scrollbackHistoryLimit`、`shellIntegrationEnabled`、`confirmBeforeDisconnect` 与单主机自定义主题完整生效。
+
+### 性能优化
+- 将 60 万轮 PBKDF2 同步加解密移出主线程，缓存系统等宽字体列表，消除外观修改的 3–4 次重复落盘重载，将 `ScreenRenderer` 回滚缓冲改为 O(1) 环形队列并移出 `registry.queue`，并移除 `MactermKit` 未使用的 `MSDisplayLink` 依赖。
+
+---
 ## [2.4.5] - 2026-12-01
 
 ### Fixed

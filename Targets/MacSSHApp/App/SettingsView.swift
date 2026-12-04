@@ -16,6 +16,8 @@ struct SettingsView: View {
     @State private var importMode: ImportMode = .merge
     @State private var syncStatus: String = ""
     @State private var syncSuccess: Bool = true
+    @State private var isSyncing: Bool = false
+    @State private var importErrorMessage: String?
     
     private let syncDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -103,14 +105,23 @@ struct SettingsView: View {
         .sheet(item: $activeThemeTarget) { target in
             switch target {
             case .dark:
-                ThemePickerView(selectedThemeName: $settings.selectedDarkThemeName, isDarkTarget: true) { _ in
-                    model.applyTerminalSettingsToAllSurfaces(settings: settings)
-                }
+                ThemePickerView(selectedThemeName: $settings.selectedDarkThemeName, isDarkTarget: true)
             case .light:
-                ThemePickerView(selectedThemeName: $settings.selectedLightThemeName, isDarkTarget: false) { _ in
-                    model.applyTerminalSettingsToAllSurfaces(settings: settings)
-                }
+                ThemePickerView(selectedThemeName: $settings.selectedLightThemeName, isDarkTarget: false)
             }
+        }
+        .alert(
+            String(localized: "Import Failed"),
+            isPresented: Binding(
+                get: { importErrorMessage != nil },
+                set: { if !$0 { importErrorMessage = nil } }
+            )
+        ) {
+            Button(String(localized: "OK"), role: .cancel) {
+                importErrorMessage = nil
+            }
+        } message: {
+            Text(importErrorMessage ?? "")
         }
         .confirmationDialog(
             String(localized: "Import Connections"),
@@ -303,7 +314,7 @@ struct SettingsView: View {
             }
 
             Section {
-                TextField(String(localized: "Personal Access Token"), text: $settings.syncGithubToken)
+                SecureField(String(localized: "Personal Access Token"), text: $settings.syncGithubToken)
                 TextField(String(localized: "Gist ID (Optional)"), text: $settings.syncGithubGistId)
                 
                 HStack(spacing: 12) {
@@ -312,14 +323,14 @@ struct SettingsView: View {
                             await performGistSync(upload: true)
                         }
                     }
-                    .disabled(settings.syncGithubToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
+                    .disabled(isSyncing || settings.syncGithubToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
                     
                     Button(String(localized: "Download & Merge")) {
                         Task {
                             await performGistSync(upload: false)
                         }
                     }
-                    .disabled(settings.syncGithubToken.isEmpty || settings.syncGithubGistId.isEmpty)
+                    .disabled(isSyncing || settings.syncGithubToken.isEmpty || settings.syncGithubGistId.isEmpty)
                 }
             } header: {
                 Text(String(localized: "GitHub Gist"))
@@ -334,14 +345,14 @@ struct SettingsView: View {
                             await performDropboxSync(upload: true)
                         }
                     }
-                    .disabled(settings.syncDropboxToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
+                    .disabled(isSyncing || settings.syncDropboxToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
                     
                     Button(String(localized: "Download & Merge")) {
                         Task {
                             await performDropboxSync(upload: false)
                         }
                     }
-                    .disabled(settings.syncDropboxToken.isEmpty)
+                    .disabled(isSyncing || settings.syncDropboxToken.isEmpty)
                 }
             } header: {
                 Text(String(localized: "Dropbox"))
@@ -380,7 +391,31 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    private func decodeSyncedPayload(_ data: Data) async throws -> Data {
+        if let contentString = String(data: data, encoding: .utf8), contentString.hasPrefix("MACSSH_ENC:") {
+            guard !settings.syncMasterPassword.isEmpty else {
+                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Data is encrypted. Please provide your master password.")])
+            }
+            let decryptedString = try await EncryptionHelper.decryptAsync(
+                encryptedText: contentString,
+                password: settings.syncMasterPassword
+            )
+            guard let decryptedData = decryptedString.data(using: .utf8) else {
+                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert decrypted text to data")])
+            }
+            return decryptedData
+        }
+        if settings.syncEncryptData {
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Remote sync data is unencrypted while 'Encrypt Sync Data' is enabled.")])
+        }
+        return data
+    }
+
     private func performGistSync(upload: Bool) async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
         syncStatus = String(localized: "Syncing...")
         syncSuccess = true
         do {
@@ -401,21 +436,7 @@ struct SettingsView: View {
                     token: settings.syncGithubToken,
                     gistId: settings.syncGithubGistId
                 )
-                
-                let finalData: Data
-                if let contentString = String(data: data, encoding: .utf8), contentString.hasPrefix("MACSSH_ENC:") {
-                    guard !settings.syncMasterPassword.isEmpty else {
-                        throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Data is encrypted. Please provide your master password.")])
-                    }
-                    let decryptedString = try EncryptionHelper.decrypt(encryptedText: contentString, password: settings.syncMasterPassword)
-                    guard let decryptedData = decryptedString.data(using: .utf8) else {
-                        throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert decrypted text to data")])
-                    }
-                    finalData = decryptedData
-                } else {
-                    finalData = data
-                }
-                
+                let finalData = try await decodeSyncedPayload(data)
                 try model.importConnectionsData(finalData, mode: .merge)
                 syncStatus = String(localized: "Successfully downloaded and merged from Gist.")
                 settings.syncLastTime = Date()
@@ -430,6 +451,10 @@ struct SettingsView: View {
     }
 
     private func performDropboxSync(upload: Bool) async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
         syncStatus = String(localized: "Syncing...")
         syncSuccess = true
         do {
@@ -445,21 +470,7 @@ struct SettingsView: View {
                 settings.syncLastStatus = String(localized: "Success (Dropbox Upload)")
             } else {
                 let data = try await DropboxSyncService.download(token: settings.syncDropboxToken)
-                
-                let finalData: Data
-                if let contentString = String(data: data, encoding: .utf8), contentString.hasPrefix("MACSSH_ENC:") {
-                    guard !settings.syncMasterPassword.isEmpty else {
-                        throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Data is encrypted. Please provide your master password.")])
-                    }
-                    let decryptedString = try EncryptionHelper.decrypt(encryptedText: contentString, password: settings.syncMasterPassword)
-                    guard let decryptedData = decryptedString.data(using: .utf8) else {
-                        throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert decrypted text to data")])
-                    }
-                    finalData = decryptedData
-                } else {
-                    finalData = data
-                }
-                
+                let finalData = try await decodeSyncedPayload(data)
                 try model.importConnectionsData(finalData, mode: .merge)
                 syncStatus = String(localized: "Successfully downloaded and merged from Dropbox.")
                 settings.syncLastTime = Date()
@@ -498,7 +509,9 @@ struct SettingsView: View {
 
     private func confirmImport() {
         guard let url = pendingImportURL else { return }
-        model.importConnections(from: url, mode: importMode)
+        if !model.importConnections(from: url, mode: importMode) {
+            importErrorMessage = String(localized: "The selected file could not be read or is not a valid MacSSH connections JSON file.")
+        }
         pendingImportURL = nil
     }
     
@@ -616,24 +629,8 @@ private struct AppearanceSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: settings.theme) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
-        .onChange(of: settings.selectedDarkThemeName) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
-        .onChange(of: settings.selectedLightThemeName) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
-        .onChange(of: settings.vibrancyEnabled) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
-        .onChange(of: settings.fontName) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
-        .onChange(of: settings.fontSize) { _, _ in
-            model.applyTerminalSettingsToAllSurfaces(settings: settings)
-        }
+        // Appearance changes already post `.terminalAppearanceDidChange` from AppSettings.didSet,
+        // which AppModel observes once to apply settings to all open surfaces.
     }
 }
 

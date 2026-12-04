@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Observation
 import MactermKit
+import SSH2Kit
 
 enum SidebarItem: Hashable, Identifiable {
     case localTab(UUID)
@@ -32,11 +33,13 @@ final class AppModel {
 
     private var isRestoring: Bool = true
     private var lastLocalHistorySaveTime: Date = .distantPast
+    @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored private nonisolated(unsafe) var appearanceObserver: NSObjectProtocol?
 
     var connections: [SSHConnection]
     var sidebarSelection: SidebarItem? {
         didSet {
-            guard !isRestoring else { return }
+            guard !isRestoring, sidebarSelection != oldValue else { return }
             persistTabs()
         }
     }
@@ -46,6 +49,8 @@ final class AppModel {
     var selectedTabID: SessionTab.ID?
     var reconnectRequests: [SSHConnection.ID: UUID] = [:]
     var showingWhatsNew: Bool = false
+    /// External `macssh://connect?...` request awaiting explicit user confirmation.
+    var pendingExternalURLConnection: SSHConnection?
 
     // Local terminal tab pool — lives at app scope so PTYs survive SwiftUI navigation
     var localTabs: [LocalTerminalTab] = []
@@ -62,9 +67,23 @@ final class AppModel {
         }
     }
 
+    var activeLocalTab: LocalTerminalTab? {
+        guard let id = selectedLocalTabID else { return nil }
+        return localTabs.first { $0.id == id }
+    }
+
+    var activeRemoteConnection: SSHConnection? {
+        guard case .connection(let id) = sidebarSelection else { return nil }
+        return connections.first { $0.id == id }
+    }
+
+    var activeRemoteTab: SessionTab? {
+        guard case .connection(let id) = sidebarSelection else { return nil }
+        return openTabs.first { $0.connection.id == id }
+    }
+
     // Snippets
     var snippets: [Snippet] = []
-    var selectedSnippetID: UUID?
 
     var filteredConnections: [SSHConnection] {
         if searchText.isEmpty {
@@ -74,22 +93,6 @@ final class AppModel {
             $0.name.localizedCaseInsensitiveContains(searchText) ||
             $0.host.localizedCaseInsensitiveContains(searchText) ||
             $0.username.localizedCaseInsensitiveContains(searchText)
-        }
-    }
-
-    var filteredLocalTabs: [LocalTerminalTab] {
-        if searchText.isEmpty { return localTabs }
-        return localTabs.filter {
-            $0.name.localizedCaseInsensitiveContains(searchText)
-        }
-    }
-
-    var filteredSnippets: [Snippet] {
-        if searchText.isEmpty { return snippets }
-        return snippets.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText) ||
-            $0.command.localizedCaseInsensitiveContains(searchText) ||
-            $0.category.localizedCaseInsensitiveContains(searchText)
         }
     }
 
@@ -107,39 +110,14 @@ final class AppModel {
         SnippetStore.save(snippets)
     }
 
-    func sendSnippetToActiveTerminal(_ snippet: Snippet, autoExecute: Bool? = nil) {
-        let shouldExecute = autoExecute ?? snippet.autoExecute
-        let text = shouldExecute ? "\(snippet.command)\n" : snippet.command
-
-        // 1. 如果选中了本地终端
-        if case .localTab(let id) = sidebarSelection,
-           let tab = localTabs.first(where: { $0.id == id }) {
-            tab.surfaceView.writeText(text)
-            return
-        }
-
-        // 2. 如果选中了远程 SSH Tab
-        if let selectedTabID, let tab = openTabs.first(where: { $0.id == selectedTabID }) {
-            tab.cachedSurface?.writeText(text)
-            return
-        }
-
-        // 3. Fallback
-        if let firstTab = openTabs.first {
-            firstTab.cachedSurface?.writeText(text)
-        } else if let firstLocal = localTabs.first {
-            firstLocal.surfaceView.writeText(text)
-        }
-    }
-
     private enum TabKeys {
-        static let openTabConnections = "openTabConnections"
         static let selectedTabConnection = "selectedTabConnection"
         static let localTabs = "localTabs"
         static let selectedLocalTabID = "selectedLocalTabID"
     }
 
     init(settings: AppSettings = AppSettings()) {
+        self.settings = settings
         isRestoring = true
         let stored = ConnectionsStore.load()
         if stored.isEmpty {
@@ -166,15 +144,21 @@ final class AppModel {
             await self?.refreshDaemonSessions()
         }
 
-        NotificationCenter.default.addObserver(
+        appearanceObserver = NotificationCenter.default.addObserver(
             forName: .terminalAppearanceDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.applyTerminalSettingsToAllSurfaces(settings: AppSettings())
+                self.applyTerminalSettingsToAllSurfaces(settings: self.settings)
             }
+        }
+    }
+
+    deinit {
+        if let observer = appearanceObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -194,20 +178,69 @@ final class AppModel {
         } else {
             connections.append(connection)
         }
+        // Keep any open or cached tab synchronized with the edited host/credentials/theme.
+        if let openTab = openTabs.first(where: { $0.connection.id == connection.id }) {
+            openTab.updateConnection(connection)
+            applyThemeToTab(openTab)
+        }
+        if let cachedTab = transientTabs[connection.id] {
+            cachedTab.updateConnection(connection)
+            applyThemeToTab(cachedTab)
+        }
         sidebarSelection = .connection(connection.id)
         persist()
     }
 
-    func removeSelectedConnection() {
-        guard case .connection(let id) = sidebarSelection else { return }
+    private func applyThemeToTab(_ tab: SessionTab) {
+        if let surface = tab.cachedSurface {
+            GhosttyTerminalView.applyTerminalConfig(
+                to: surface,
+                fontName: settings.fontName,
+                fontSize: settings.fontSize,
+                theme: settings.theme,
+                vibrancyEnabled: settings.vibrancyEnabled,
+                connectionTheme: tab.connection.themeName,
+                appSettings: settings
+            )
+        }
+        if let split = tab.splitSurface {
+            GhosttyTerminalView.applyTerminalConfig(
+                to: split,
+                fontName: settings.fontName,
+                fontSize: settings.fontSize,
+                theme: settings.theme,
+                vibrancyEnabled: settings.vibrancyEnabled,
+                connectionTheme: tab.connection.themeName,
+                appSettings: settings
+            )
+        }
+    }
+
+    func removeConnection(id: SSHConnection.ID) {
+        if let openTab = openTabs.first(where: { $0.connection.id == id }) {
+            openTab.terminalModel.disconnect()
+            openTab.cachedSurface?.tearDown()
+            openTab.cachedSurface = nil
+            openTab.closeSplit()
+        }
+        if let transientTab = transientTabs.removeValue(forKey: id) {
+            transientTab.terminalModel.disconnect()
+            transientTab.cachedSurface?.tearDown()
+            transientTab.cachedSurface = nil
+            transientTab.closeSplit()
+        }
+        KeychainStore.deletePassword(account: id.uuidString)
+
         connections.removeAll { $0.id == id }
         openTabs.removeAll { $0.connection.id == id }
-        if let first = connections.first {
-            sidebarSelection = .connection(first.id)
-        } else if let firstLocal = localTabs.first {
-            sidebarSelection = .localTab(firstLocal.id)
-        } else {
-            sidebarSelection = nil
+        if case .connection(let selectedID) = sidebarSelection, selectedID == id {
+            if let first = connections.first {
+                sidebarSelection = .connection(first.id)
+            } else if let firstLocal = localTabs.first {
+                sidebarSelection = .localTab(firstLocal.id)
+            } else {
+                sidebarSelection = nil
+            }
         }
         if !openTabs.contains(where: { $0.id == selectedTabID }) {
             selectedTabID = openTabs.first?.id
@@ -215,7 +248,12 @@ final class AppModel {
         persist()
     }
 
-    private var transientTabs: [SSHConnection.ID: SessionTab] = [:]
+    func removeSelectedConnection() {
+        guard case .connection(let id) = sidebarSelection else { return }
+        removeConnection(id: id)
+    }
+
+    @ObservationIgnored private var transientTabs: [SSHConnection.ID: SessionTab] = [:]
 
     @MainActor
     func tabForConnection(_ connection: SSHConnection) -> SessionTab {
@@ -225,56 +263,99 @@ final class AppModel {
         if let existing = transientTabs[connection.id] {
             return existing
         }
-        let tab = SessionTab(connection: connection)
+        let tab = SessionTab(connection: connection, settings: settings)
         transientTabs[connection.id] = tab
         return tab
     }
 
     @MainActor
-    func openConnection(_ connection: SSHConnection) {
+    func openConnection(_ connection: SSHConnection, autoConnect: Bool = false) {
+        let tab: SessionTab
         if let existing = openTabs.first(where: { $0.connection.id == connection.id }) {
-            selectedTabID = existing.id
-            sidebarSelection = .connection(existing.connection.id)
-            persistTabs()
-            return
-        }
-        let tab = tabForConnection(connection)
-        tab.isProcessExited = false
-        tab.connectedAt = Date()
-        if !openTabs.contains(where: { $0.id == tab.id }) {
-            openTabs.append(tab)
+            tab = existing
+        } else {
+            tab = tabForConnection(connection)
+            tab.isProcessExited = false
+            tab.connectedAt = Date()
+            if !openTabs.contains(where: { $0.id == tab.id }) {
+                openTabs.append(tab)
+            }
         }
         selectedTabID = tab.id
         sidebarSelection = .connection(connection.id)
         persistTabs()
+
+        if autoConnect {
+            tab.terminalModel.appModel = self
+            tab.terminalModel.connect()
+        }
     }
 
     /// Currently pending SSH tab waiting for user confirmation before disconnecting.
     var pendingDisconnectTab: SessionTab?
+    /// Whether confirming `pendingDisconnectTab` should close the tab or only disconnect it.
+    var pendingDisconnectClosesTab: Bool = true
 
     /// Requests closing an open SSH tab.
-    /// If confirmBeforeDisconnect is enabled and the session is active/connecting,
-    /// triggers a confirmation dialog. Otherwise closes immediately.
     func requestCloseTab(_ tabID: SessionTab.ID, settings: AppSettings) {
         guard let tab = openTabs.first(where: { $0.id == tabID }) else { return }
-        if settings.confirmBeforeDisconnect, tab.terminalModel.status == .connected || tab.terminalModel.status == .connecting {
+        let isActive = tab.isTerminalActive || tab.terminalModel.status == .connected || tab.terminalModel.status == .connecting
+        if settings.confirmBeforeDisconnect, isActive {
+            pendingDisconnectClosesTab = true
             pendingDisconnectTab = tab
         } else {
             closeTab(tabID)
         }
     }
 
-    /// Confirms closing the pending tab that was awaiting user confirmation.
+    /// Requests disconnecting an SSH tab (keeping the tab open or resetting its surface).
+    func requestDisconnectTab(_ tab: SessionTab, settings: AppSettings) {
+        let isActive = tab.isTerminalActive || tab.terminalModel.status == .connected || tab.terminalModel.status == .connecting
+        if settings.confirmBeforeDisconnect, isActive {
+            pendingDisconnectClosesTab = false
+            pendingDisconnectTab = tab
+        } else {
+            disconnectTab(tab)
+        }
+    }
+
+    func disconnectTab(_ tab: SessionTab) {
+        tab.terminalModel.disconnect()
+        tab.cachedSurface?.tearDown()
+        tab.cachedSurface = nil
+        tab.isProcessExited = true
+        tab.closeSplit()
+    }
+
+    /// Confirms closing or disconnecting the pending tab that was awaiting user confirmation.
     func confirmClosePendingTab() {
         if let tab = pendingDisconnectTab {
-            closeTab(tab.id)
+            if pendingDisconnectClosesTab {
+                closeTab(tab.id)
+            } else {
+                disconnectTab(tab)
+            }
             pendingDisconnectTab = nil
         }
+    }
+
+    /// Reconnects the currently viewed remote SSH session (both SSH2Kit monitor/SFTP and interactive Ghostty PTY).
+    func reconnectActiveRemoteSession() {
+        guard let conn = activeRemoteConnection else { return }
+        let tab = tabForConnection(conn)
+        if !openTabs.contains(where: { $0.id == tab.id }) {
+            openTabs.append(tab)
+        }
+        selectedTabID = tab.id
+        tab.terminalModel.appModel = self
+        tab.terminalModel.reconnect()
+        requestReconnect(connectionID: conn.id)
     }
 
     func closeTab(_ tabID: SessionTab.ID) {
         if let tab = openTabs.first(where: { $0.id == tabID }) {
             tab.terminalModel.disconnect()
+            tab.cachedSurface?.tearDown()
             tab.cachedSurface = nil
             tab.closeSplit()
             transientTabs.removeValue(forKey: tab.connection.id)
@@ -351,20 +432,26 @@ final class AppModel {
         let nextNumber = nextAvailableLocalTabNumber()
         let tabID = UUID()
         let title = "Terminal \(nextNumber)"
-        let settings = AppSettings()
-        var effectiveConfig = LocalTerminalTab.makeSurfaceConfig(
+        let built = LocalTerminalTab.makeSurfaceConfig(
             sessionKey: tabID.uuidString,
             title: title,
             workingDirectory: config.workingDirectory,
             fallbackCommand: config.command,
             settings: settings
         )
+        var effectiveConfig = built.config
         effectiveConfig.fontSize = config.fontSize
         if !config.environmentVariables.isEmpty {
             effectiveConfig.environmentVariables = config.environmentVariables
         }
         let surface = GhosttySurfaceView(config: effectiveConfig)
-        let tab = LocalTerminalTab(id: tabID, name: title, surfaceView: surface)
+        let tab = LocalTerminalTab(
+            id: tabID,
+            name: title,
+            surfaceView: surface,
+            isDaemonBacked: built.isDaemonBacked,
+            settings: settings
+        )
         localTabs.append(tab)
         sidebarSelection = .localTab(tab.id)
         persistTabs()
@@ -400,13 +487,22 @@ final class AppModel {
     func detachLocalTab(_ id: UUID) {
         guard let index = localTabs.firstIndex(where: { $0.id == id }) else { return }
         let tab = localTabs[index]
+        guard tab.isDaemonBacked else {
+            ToastManager.shared.show(
+                String(localized: "Enable 'Keep Local Sessions Alive' in Settings to detach new tabs."),
+                preset: .warning
+            )
+            return
+        }
         let wasSplit = tab.isSplit
+        let wasSplitDaemon = tab.isSplitDaemonBacked
         let splitKey = tab.splitSessionKey
         if wasSplit {
             tab.closeSplit(killDaemonSession: false)
         }
         let wasSelected = (selectedLocalTabID == id)
         localTabs.remove(at: index)
+        tab.surfaceView.tearDown()
         if wasSelected {
             if !localTabs.isEmpty {
                 let nextIndex = min(index, localTabs.count - 1)
@@ -421,7 +517,7 @@ final class AppModel {
         let sessionKey = id.uuidString
         Task { [weak self] in
             await DaemonClient.shared.detachSession(target: sessionKey)
-            if wasSplit {
+            if wasSplit && wasSplitDaemon {
                 await DaemonClient.shared.detachSession(target: splitKey)
             }
             await self?.refreshDaemonSessions()
@@ -430,22 +526,35 @@ final class AppModel {
 
     /// Reattaches a detached background `macsshd` session as a local terminal tab.
     @MainActor
-    func reattachDaemonSession(_ summary: DaemonSessionSummary, settings: AppSettings = AppSettings()) {
+    func reattachDaemonSession(_ summary: DaemonSessionSummary, settings: AppSettings? = nil) {
+        let resolvedSettings = settings ?? self.settings
         let tabID = UUID(uuidString: summary.sessionKey) ?? UUID()
         if let existing = localTabs.first(where: { $0.id == tabID }) {
             sidebarSelection = .localTab(existing.id)
             return
         }
         let resolvedTitle = summary.attributes["title"] ?? summary.title
-        let config = LocalTerminalTab.makeSurfaceConfig(
+        var config = GhosttySurfaceConfiguration()
+        config.fontSize = Float(resolvedSettings.fontSize)
+        config.environmentVariables = LocalShellEnvironment.make()
+        let resolvedCwd = summary.currentDirectory ?? NSHomeDirectory()
+        config.workingDirectory = resolvedCwd
+        // Always attach via bridge when explicitly reattaching a macsshd session.
+        let bridge = DaemonClient.bridgeCommand(
             sessionKey: summary.sessionKey,
             title: resolvedTitle,
-            workingDirectory: summary.currentDirectory,
-            settings: settings
+            workingDirectory: resolvedCwd
         )
+        config.command = bridge
         let surface = GhosttySurfaceView(config: config)
-        let restoredTab = LocalTerminalTab(id: tabID, name: resolvedTitle, surfaceView: surface)
-        restoredTab.currentDirectoryPath = summary.currentDirectory ?? NSHomeDirectory()
+        let restoredTab = LocalTerminalTab(
+            id: tabID,
+            name: resolvedTitle,
+            surfaceView: surface,
+            isDaemonBacked: bridge != nil,
+            settings: resolvedSettings
+        )
+        restoredTab.currentDirectoryPath = resolvedCwd
         localTabs.append(restoredTab)
         sidebarSelection = .localTab(restoredTab.id)
         detachedDaemonSessions.removeAll { $0.sessionKey == summary.sessionKey }
@@ -468,9 +577,12 @@ final class AppModel {
     /// Removes a local terminal tab by ID and terminates its backing `macsshd` session.
     func removeLocalTab(_ id: UUID) {
         guard let index = localTabs.firstIndex(where: { $0.id == id }) else { return }
+        let removedTab = localTabs[index]
         SessionHistoryStore.shared.remove(tabID: id)
         let wasSelected = (selectedLocalTabID == id)
         localTabs.remove(at: index)
+        removedTab.closeSplit(killDaemonSession: false)
+        removedTab.surfaceView.tearDown()
         if wasSelected {
             if !localTabs.isEmpty {
                 let nextIndex = min(index, localTabs.count - 1)
@@ -494,9 +606,12 @@ final class AppModel {
     /// Closes all local tabs except the specified one.
     func closeOtherLocalTabs(_ keepID: UUID) {
         guard localTabs.contains(where: { $0.id == keepID }) else { return }
-        let removedIDs = localTabs.filter { $0.id != keepID }.map { $0.id }
-        for tabID in removedIDs {
-            SessionHistoryStore.shared.remove(tabID: tabID)
+        let removedTabs = localTabs.filter { $0.id != keepID }
+        let removedIDs = removedTabs.map { $0.id }
+        for tab in removedTabs {
+            SessionHistoryStore.shared.remove(tabID: tab.id)
+            tab.closeSplit(killDaemonSession: false)
+            tab.surfaceView.tearDown()
         }
         localTabs.removeAll { $0.id != keepID }
         sidebarSelection = .localTab(keepID)
@@ -513,9 +628,12 @@ final class AppModel {
     /// Closes all local tabs positioned below the specified one.
     func closeLocalTabsBelow(_ id: UUID) {
         guard let index = localTabs.firstIndex(where: { $0.id == id }) else { return }
-        let removedIDs = localTabs.suffix(from: index + 1).map { $0.id }
-        for tabID in removedIDs {
-            SessionHistoryStore.shared.remove(tabID: tabID)
+        let removedTabs = Array(localTabs.suffix(from: index + 1))
+        let removedIDs = removedTabs.map { $0.id }
+        for tab in removedTabs {
+            SessionHistoryStore.shared.remove(tabID: tab.id)
+            tab.closeSplit(killDaemonSession: false)
+            tab.surfaceView.tearDown()
         }
         localTabs = Array(localTabs.prefix(index + 1))
         if let currentSelected = selectedLocalTabID, !localTabs.contains(where: { $0.id == currentSelected }) {
@@ -563,9 +681,9 @@ final class AppModel {
             tab.surfaceView.clearScreen()
             tab.splitSurface?.clearScreen()
             SessionHistoryStore.shared.remove(tabID: tab.id)
-        } else if let selectedID = selectedTabID,
-                  let tab = openTabs.first(where: { $0.id == selectedID }) {
+        } else if let tab = activeRemoteTab {
             tab.cachedSurface?.clearScreen()
+            tab.splitSurface?.clearScreen()
         }
     }
 
@@ -585,15 +703,22 @@ final class AppModel {
         guard let sourceTab = localTabs.first(where: { $0.id == id }) else { return }
         let newID = UUID()
         let newName = "\(sourceTab.name) (Copy)"
-        let config = LocalTerminalTab.makeSurfaceConfig(
+        let built = LocalTerminalTab.makeSurfaceConfig(
             sessionKey: newID.uuidString,
             title: newName,
             workingDirectory: sourceTab.currentDirectoryPath ?? NSHomeDirectory(),
             settings: settings
         )
 
-        let surface = GhosttySurfaceView(config: config)
-        let newTab = LocalTerminalTab(id: newID, name: newName, surfaceView: surface)
+        let surface = GhosttySurfaceView(config: built.config)
+        let newTab = LocalTerminalTab(
+            id: newID,
+            name: newName,
+            surfaceView: surface,
+            isDaemonBacked: built.isDaemonBacked,
+            settings: settings
+        )
+        newTab.hasCustomUserTitle = sourceTab.hasCustomUserTitle
         if let index = localTabs.firstIndex(where: { $0.id == id }) {
             localTabs.insert(newTab, at: index + 1)
         } else {
@@ -607,6 +732,7 @@ final class AppModel {
     func requestReconnect(connectionID: SSHConnection.ID) {
         // Clear the cached surface so the next makeNSView call starts a fresh PTY.
         if let tab = openTabs.first(where: { $0.connection.id == connectionID }) {
+            tab.cachedSurface?.tearDown()
             tab.cachedSurface = nil
             tab.isProcessExited = false
             tab.connectedAt = Date()
@@ -683,31 +809,42 @@ final class AppModel {
         ConnectionsStore.export(connections, to: url)
     }
 
-    func importConnections(from url: URL, mode: ImportMode) {
-        guard let imported = ConnectionsStore.import(from: url) else { return }
-        switch mode {
-        case .merge:
-            let merged = mergeConnections(existing: connections, incoming: imported)
-            connections = merged
-        case .replace:
-            connections = imported
-        }
-        if let first = connections.first {
-            sidebarSelection = .connection(first.id)
-        }
-        persist()
+    @discardableResult
+    func importConnections(from url: URL, mode: ImportMode) -> Bool {
+        guard let imported = ConnectionsStore.import(from: url) else { return false }
+        applyImportedConnections(imported, mode: mode)
+        return true
     }
 
     func importConnectionsData(_ data: Data, mode: ImportMode) throws {
         let decoder = JSONDecoder()
-        guard let imported = try? decoder.decode([SSHConnection].self, from: data) else {
+        let imported: [SSHConnection]
+        do {
+            imported = try decoder.decode([SSHConnection].self, from: data)
+        } catch {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to decode connections")])
         }
+        applyImportedConnections(imported, mode: mode)
+    }
+
+    private func applyImportedConnections(_ imported: [SSHConnection], mode: ImportMode) {
         switch mode {
         case .merge:
-            let merged = mergeConnections(existing: connections, incoming: imported)
-            connections = merged
+            connections = mergeConnections(existing: connections, incoming: imported)
         case .replace:
+            for tab in openTabs {
+                tab.terminalModel.disconnect()
+                tab.cachedSurface = nil
+                tab.closeSplit()
+            }
+            for tab in transientTabs.values {
+                tab.terminalModel.disconnect()
+                tab.cachedSurface = nil
+                tab.closeSplit()
+            }
+            openTabs.removeAll()
+            transientTabs.removeAll()
+            selectedTabID = nil
             connections = imported
         }
         if let first = connections.first {
@@ -755,8 +892,6 @@ final class AppModel {
 
     func persistTabs() {
         let defaults = UserDefaults.standard
-        let connectionIDs = openTabs.map { $0.connection.id.uuidString }
-        defaults.set(connectionIDs, forKey: TabKeys.openTabConnections)
         if let selected = selectedTab?.connection.id {
             defaults.set(selected.uuidString, forKey: TabKeys.selectedTabConnection)
         } else {
@@ -766,7 +901,8 @@ final class AppModel {
         let localTabsData = localTabs.map { tab -> [String: String] in
             return [
                 "id": tab.id.uuidString,
-                "name": tab.name
+                "name": tab.name,
+                "hasCustomUserTitle": tab.hasCustomUserTitle ? "1" : "0"
             ]
         }
         defaults.set(localTabsData, forKey: TabKeys.localTabs)
@@ -804,7 +940,10 @@ final class AppModel {
         let store = SessionHistoryStore.shared
 
         for tab in localTabs {
-            let limit = min(settings.scrollbackHistoryLimit, 300)
+            // Only persist local scrollback for non-daemon tabs (daemon tabs preserve live scrollback
+            // in macsshd's replay buffer) or when restoreLocalTerminalHistory is explicitly used.
+            guard !tab.isDaemonBacked else { continue }
+            let limit = min(max(settings.scrollbackHistoryLimit, 100), 50_000)
             if let text = tab.surfaceView.readFullVTText(maxLines: limit) ?? tab.surfaceView.readFullText(maxLines: limit) {
                 let cleaned = Self.sanitizeHistoryText(text)
                 let lines = cleaned.components(separatedBy: "\n").filter { !Self.stripANSI($0).trimmingCharacters(in: .whitespaces).isEmpty }
@@ -866,14 +1005,15 @@ final class AppModel {
         tabID: UUID,
         historyText: String,
         quittedAt: Date,
+        lineLimit: Int = 1000,
         restoredAt: Date = Date()
     ) -> String? {
         let cleaned = sanitizeHistoryText(historyText)
         guard !cleaned.isEmpty else { return nil }
 
         let rawLines = cleaned.components(separatedBy: "\n")
-        // Cap restore history to the most recent 250 lines for instant replay without pty backpressure
-        let cappedLines = rawLines.count > 250 ? Array(rawLines.suffix(250)) : rawLines
+        let effectiveLimit = min(max(lineLimit, 100), 5_000)
+        let cappedLines = rawLines.count > effectiveLimit ? Array(rawLines.suffix(effectiveLimit)) : rawLines
         guard cappedLines.count > 3 else { return nil }
         let contentToRestore = cappedLines.joined(separator: "\n")
 
@@ -894,23 +1034,26 @@ final class AppModel {
 
         """
 
-        let tmpTxtPath = NSTemporaryDirectory() + "macssh_restore_\(tabID.uuidString).txt"
+        let tmpTxtURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("macssh_restore_\(tabID.uuidString).txt")
 
         do {
-            try combined.write(toFile: tmpTxtPath, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpTxtPath)
+            try ConnectionsStore.writeSecureAtomically(
+                Data(combined.utf8),
+                to: tmpTxtURL,
+                directoryPermissions: nil
+            )
         } catch {
             NSLog("[MacSSH] Failed to write restore history file: \(error)")
             return nil
         }
 
         let userShell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let escapedTxtPath = shellQuoted(tmpTxtPath)
+        let escapedTxtPath = shellQuoted(tmpTxtURL.path)
         let escapedShell = shellQuoted(userShell)
 
-        // Native fast inline restore command:
-        // Echoes previous session buffer via cat, cleans up temp file, then execs the login shell once.
-        let inlineCommand = "/bin/sh -c \"if [ -f \(escapedTxtPath) ]; then /bin/cat \(escapedTxtPath); /bin/rm -f \(escapedTxtPath); fi; exec \(escapedShell) -l\""
+        // Single-quoted script body with positional parameters avoids double-quote expansion hazards.
+        let inlineCommand = "/bin/sh -c 'if [ -f \"$1\" ]; then /bin/cat \"$1\"; /bin/rm -f \"$1\"; fi; exec \"$2\" -l' _ \(escapedTxtPath) \(escapedShell)"
 
         NSLog("[MacSSH] History restore prepared successfully for tab \(tabID)")
         return inlineCommand
@@ -962,17 +1105,29 @@ final class AppModel {
                 continue
             }
 
+            // Only write a temp restore file if the tab will actually run a direct shell
+            // (when `keepLocalSessionsAlive` uses macsshd, the bridge command takes over and
+            // writing a restore file would leak plaintext scrollback in NSTemporaryDirectory).
+            let willUseDaemon = settings.keepLocalSessionsAlive
+                && DaemonClient.bridgeCommand(
+                    sessionKey: uuid.uuidString,
+                    title: name,
+                    workingDirectory: NSHomeDirectory()
+                ) != nil
+
             var restoreCmd: String? = nil
-            if settings.restoreLocalTerminalHistory,
+            if !willUseDaemon,
+               settings.restoreLocalTerminalHistory,
                let (historyText, meta) = SessionHistoryStore.shared.load(tabID: uuid) {
                 restoreCmd = Self.prepareHistoryRestoreCommand(
                     tabID: uuid,
                     historyText: historyText,
-                    quittedAt: meta.quittedAt
+                    quittedAt: meta.quittedAt,
+                    lineLimit: settings.scrollbackHistoryLimit
                 )
             }
 
-            let config = LocalTerminalTab.makeSurfaceConfig(
+            let built = LocalTerminalTab.makeSurfaceConfig(
                 sessionKey: uuid.uuidString,
                 title: name,
                 workingDirectory: NSHomeDirectory(),
@@ -980,8 +1135,15 @@ final class AppModel {
                 settings: settings
             )
 
-            let surface = GhosttySurfaceView(config: config)
-            let restoredTab = LocalTerminalTab(id: uuid, name: name, surfaceView: surface)
+            let surface = GhosttySurfaceView(config: built.config)
+            let restoredTab = LocalTerminalTab(
+                id: uuid,
+                name: name,
+                surfaceView: surface,
+                isDaemonBacked: built.isDaemonBacked,
+                settings: settings
+            )
+            restoredTab.hasCustomUserTitle = (tabDict["hasCustomUserTitle"] == "1")
             localTabs.append(restoredTab)
         }
         
@@ -997,56 +1159,79 @@ final class AppModel {
         SessionHistoryStore.shared.prune(activeTabIDs: Set(localTabs.map { $0.id }))
     }
 
+    static func isValidHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.count <= 255, !host.hasPrefix("-") else { return false }
+        let allowed = CharacterSet(charactersIn: ".-:[]")
+        return host.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || allowed.contains($0)
+        }
+    }
+
+    static func isValidUsername(_ username: String) -> Bool {
+        guard !username.isEmpty, username.count <= 128, !username.hasPrefix("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "._-+@")
+        return username.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || allowed.contains($0)
+        }
+    }
+
     @MainActor
     func handleURL(_ url: URL) {
         guard let scheme = url.scheme?.lowercased(), scheme == "macssh" else { return }
-        
+
         var host = ""
         var port = 22
-        var username = "root"
-        
+        var explicitUsername: String? = nil
+
         // Parse macssh://connect?host=xxx&port=xxx&user=xxx
         guard url.host == "connect" else { return }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return }
         guard let queryItems = components.queryItems else { return }
-        
+
         for item in queryItems {
             if item.name == "host", let val = item.value {
-                host = val
+                host = val.trimmingCharacters(in: .whitespacesAndNewlines)
             } else if item.name == "port", let val = item.value, let p = Int(val), (1...65535).contains(p) {
                 port = p
             } else if item.name == "user", let val = item.value {
-                username = val
+                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    explicitUsername = trimmed
+                }
             }
         }
 
-        // Reject malformed hosts (empty, whitespace, control characters) from
-        // external URL openers — any app or webpage can fire this scheme.
-        // Hostname/IP chars only: alphanumerics plus . - : [ ]
-        let allowed = CharacterSet(charactersIn: ".-:[]")
-        let isSaneHost = !host.isEmpty && host.unicodeScalars.allSatisfy {
-            CharacterSet.alphanumerics.contains($0) || allowed.contains($0)
-        }
-        guard isSaneHost else { return }
-        
-        // Find existing connection to reuse saved credentials (like Keychain password)
+        // Reject malformed hosts or usernames (including leading `-` OpenSSH option injection).
+        guard Self.isValidHost(host) else { return }
+        if let explicitUsername, !Self.isValidUsername(explicitUsername) { return }
+
+        // Find existing connection to reuse saved credentials (like Keychain password).
         if let existingConnection = connections.first(where: {
             $0.host.lowercased() == host.lowercased() &&
             $0.port == port &&
-            $0.username.lowercased() == username.lowercased()
+            (explicitUsername == nil || $0.username.lowercased() == explicitUsername!.lowercased())
         }) {
-            openConnection(existingConnection)
-        } else {
-            // Create a new connection profile dynamically
-            let newConnection = SSHConnection(
-                name: "\(username)@\(host)",
-                host: host,
-                port: port,
-                username: username
-            )
-            connections.append(newConnection)
-            persist()
-            openConnection(newConnection)
+            openConnection(existingConnection, autoConnect: true)
+            return
         }
+
+        let resolvedUser = explicitUsername ?? "root"
+        guard Self.isValidUsername(resolvedUser) else { return }
+        // Require explicit user confirmation before persisting and opening an unknown external URL host.
+        pendingExternalURLConnection = SSHConnection(
+            name: "\(resolvedUser)@\(host)",
+            host: host,
+            port: port,
+            username: resolvedUser
+        )
+    }
+
+    @MainActor
+    func confirmPendingExternalURLConnection() {
+        guard let connection = pendingExternalURLConnection else { return }
+        pendingExternalURLConnection = nil
+        connections.append(connection)
+        persist()
+        openConnection(connection, autoConnect: true)
     }
 }

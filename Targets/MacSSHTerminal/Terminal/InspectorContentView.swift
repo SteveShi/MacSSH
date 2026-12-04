@@ -1,4 +1,5 @@
 import SwiftUI
+import MactermKit
 
 enum InspectorTarget {
     case ssh(SessionTab)
@@ -12,12 +13,14 @@ enum InspectorTarget {
 
 struct InspectorContentView: View {
     let target: InspectorTarget
+    let settings: AppSettings
     @Bindable var appModel: AppModel
     @Binding var selectedTab: InspectorTab
     @Namespace private var segmentNamespace
 
-    init(tab: SessionTab, appModel: AppModel) {
+    init(tab: SessionTab, settings: AppSettings, appModel: AppModel) {
         self.target = .ssh(tab)
+        self.settings = settings
         self.appModel = appModel
         self._selectedTab = Binding(
             get: { tab.inspectorTab },
@@ -25,8 +28,9 @@ struct InspectorContentView: View {
         )
     }
 
-    init(localTab: LocalTerminalTab, appModel: AppModel) {
+    init(localTab: LocalTerminalTab, settings: AppSettings, appModel: AppModel) {
         self.target = .local(localTab)
+        self.settings = settings
         self.appModel = appModel
         self._selectedTab = Binding(
             get: { localTab.inspectorTab },
@@ -62,7 +66,7 @@ struct InspectorContentView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isDisabled)
-                    .help(isDisabled ? String(localized: "仅远程连接支持") : item.title)
+                    .help(isDisabled ? String(localized: "Available for Remote SSH Only") : item.title)
                 }
             }
             .padding(3)
@@ -79,7 +83,7 @@ struct InspectorContentView: View {
             switch selectedTab {
             case .sftp:
                 if case .ssh(let tab) = target {
-                    SFTPPanelView(model: tab.terminalModel.sftpViewModel)
+                    SFTPPanelView(model: tab.terminalModel.sftpViewModel, settings: settings)
                 } else {
                     snippetsView
                 }
@@ -106,12 +110,26 @@ struct InspectorContentView: View {
     @ViewBuilder
     private var snippetsView: some View {
         SnippetsInspectorView(appModel: appModel) { snippet, autoExecute in
-            let text = autoExecute ? "\(snippet.command)\n" : snippet.command
+            let targetSurface: GhosttySurfaceView?
             switch target {
             case .ssh(let tab):
-                tab.cachedSurface?.writeText(text)
+                targetSurface = tab.activeSurface
             case .local(let tab):
-                tab.surfaceView.writeText(text)
+                targetSurface = tab.activeSurface
+            }
+            guard let surface = targetSurface else {
+                ToastManager.shared.show(String(localized: "Connect to a terminal first"), preset: .warning, duration: 2.0)
+                return
+            }
+            guard !surface.isReadOnly else {
+                ToastManager.shared.show(String(localized: "Terminal is in read-only mode"), preset: .warning, duration: 2.0)
+                return
+            }
+            if autoExecute {
+                surface.writeText("\(snippet.command)\n")
+            } else {
+                // Use bracketed paste for "Insert" so multi-line snippets are inserted without auto-executing prior lines.
+                surface.pasteText(snippet.command)
             }
         }
     }

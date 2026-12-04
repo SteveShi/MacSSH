@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import Security
 
 #if canImport(MacSSHDaemonShared)
 import MacSSHDaemonShared
@@ -12,12 +13,13 @@ final class DaemonServer: @unchecked Sendable {
     let registry: SessionRegistry
 
     private var lockFD: Int32 = -1
-    private var serverFD: Int32 = -1
+    private var serverFDBox: ManagedFD?
     private var listenerSource: DispatchSourceRead?
     private var sigintSource: DispatchSourceSignal?
     private var sigtermSource: DispatchSourceSignal?
     private var clients: [UUID: ClientConnection] = [:]
     private var isStopping = false
+    private(set) var authToken: String = ""
 
     init() {
         self.registry = SessionRegistry()
@@ -26,17 +28,41 @@ final class DaemonServer: @unchecked Sendable {
         }
     }
 
+    func verifyAuthToken(_ candidate: String?) -> Bool {
+        guard let candidate else { return false }
+        let expectedBytes = Array(authToken.utf8)
+        let candidateBytes = Array(candidate.utf8)
+        guard expectedBytes.count == candidateBytes.count, !expectedBytes.isEmpty else {
+            return false
+        }
+        var diff: UInt8 = 0
+        for i in 0..<expectedBytes.count {
+            diff |= expectedBytes[i] ^ candidateBytes[i]
+        }
+        return diff == 0
+    }
+
     func start() throws {
-        // 1. Ensure run directory exists with 0700 permissions
+        // 1. Ensure run directory exists with 0700 permissions and valid ownership (no symlink).
         try DaemonPaths.ensureRunDirectory()
 
-        // 2. Acquire exclusive lock on macsshd.lock
+        // 2. Acquire exclusive lock on macsshd.lock with O_CLOEXEC and O_NOFOLLOW.
         let lockPath = DaemonPaths.lockPath
-        let lfd = Darwin.open(lockPath, O_RDWR | O_CREAT, 0o600)
+        let lfd = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lfd >= 0 else {
             throw DaemonWireError.daemonError(
                 code: "LOCK_FAILED",
                 message: "Failed to open lock file at \(lockPath): \(String(cString: strerror(errno)))"
+            )
+        }
+        var lockStat = stat()
+        guard fstat(lfd, &lockStat) == 0,
+              (lockStat.st_mode & S_IFMT) == S_IFREG,
+              lockStat.st_uid == geteuid() else {
+            Darwin.close(lfd)
+            throw DaemonWireError.daemonError(
+                code: "LOCK_FAILED",
+                message: "Lock file at \(lockPath) is not a regular file owned by the current user."
             )
         }
         guard flock(lfd, LOCK_EX | LOCK_NB) == 0 else {
@@ -48,11 +74,17 @@ final class DaemonServer: @unchecked Sendable {
         }
         self.lockFD = lfd
 
-        // 3. Remove any stale socket file
+        // 3. Generate per-launch cryptographically random auth token and publish atomically (0600)
+        // BEFORE binding/listening on macsshd.sock so connecting clients always observe the fresh token.
+        let token = try Self.generateRandomAuthToken()
+        try Self.writeAuthTokenAtomically(token, to: DaemonPaths.tokenPath)
+        self.authToken = token
+
+        // 4. Remove any stale socket file
         let socketPath = DaemonPaths.socketPath
         _ = Darwin.unlink(socketPath)
 
-        // 4. Create, bind, and listen on AF_UNIX socket
+        // 5. Create, bind, and listen on AF_UNIX socket
         let sfd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard sfd >= 0 else {
             throw DaemonWireError.socketCreationFailed(errno)
@@ -83,18 +115,20 @@ final class DaemonServer: @unchecked Sendable {
         }
 
         let sockLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let oldUmask = Darwin.umask(0o177)
         let bindResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 Darwin.bind(sfd, sockPtr, sockLen)
             }
         }
+        let bindErrno = errno
+        _ = Darwin.umask(oldUmask)
 
         guard bindResult == 0 else {
-            let err = errno
             Darwin.close(sfd)
             throw DaemonWireError.daemonError(
                 code: "BIND_FAILED",
-                message: "Failed to bind Unix socket at \(socketPath): \(String(cString: strerror(err)))"
+                message: "Failed to bind Unix socket at \(socketPath): \(String(cString: strerror(bindErrno)))"
             )
         }
 
@@ -109,17 +143,11 @@ final class DaemonServer: @unchecked Sendable {
             )
         }
 
-        self.serverFD = sfd
+        let fdBox = ManagedFD(sfd)
+        self.serverFDBox = fdBox
 
-        // 5. Setup DispatchSourceRead listener on registry queue
-        let lSource = DispatchSource.makeReadSource(fileDescriptor: sfd, queue: registry.queue)
-        lSource.setEventHandler { [weak self] in
-            self?.acceptIncomingClients()
-        }
-        self.listenerSource = lSource
-        lSource.resume()
-
-        // 6. Handle SIGINT and SIGTERM gracefully
+        // 6. Configure signal sources and listener BEFORE resuming any source so there is
+        // zero startup race between the main thread and registry.queue.
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
 
@@ -127,18 +155,30 @@ final class DaemonServer: @unchecked Sendable {
         iSource.setEventHandler { [weak self] in
             self?.stopAndExit()
         }
-        self.sigintSource = iSource
-        iSource.resume()
 
         let tSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: registry.queue)
         tSource.setEventHandler { [weak self] in
             self?.stopAndExit()
         }
-        self.sigtermSource = tSource
-        tSource.resume()
 
-        // 7. Arm idle shutdown timer
-        registry.checkIdleShutdown()
+        fdBox.retainSource()
+        let lSource = DispatchSource.makeReadSource(fileDescriptor: sfd, queue: registry.queue)
+        lSource.setEventHandler { [weak self] in
+            self?.acceptIncomingClients()
+        }
+        lSource.setCancelHandler {
+            fdBox.releaseSource()
+        }
+
+        registry.queue.sync {
+            self.sigintSource = iSource
+            self.sigtermSource = tSource
+            self.listenerSource = lSource
+            self.registry.checkIdleShutdown()
+            iSource.resume()
+            tSource.resume()
+            lSource.resume()
+        }
     }
 
     func stopAndExit() {
@@ -161,11 +201,11 @@ final class DaemonServer: @unchecked Sendable {
 
         registry.terminateAll()
 
-        if serverFD >= 0 {
-            Darwin.close(serverFD)
-            serverFD = -1
-        }
+        serverFDBox?.requestClose()
+        serverFDBox = nil
+
         _ = Darwin.unlink(DaemonPaths.socketPath)
+        _ = Darwin.unlink(DaemonPaths.tokenPath)
 
         if lockFD >= 0 {
             flock(lockFD, LOCK_UN)
@@ -181,7 +221,7 @@ final class DaemonServer: @unchecked Sendable {
     }
 
     private func acceptIncomingClients() {
-        guard serverFD >= 0 else { return }
+        guard let serverFD = serverFDBox?.rawFD, serverFD >= 0 else { return }
 
         while true {
             var clientAddr = sockaddr_un()
@@ -203,6 +243,11 @@ final class DaemonServer: @unchecked Sendable {
             _ = fcntl(clientFD, F_SETFD, FD_CLOEXEC)
             _ = fcntl(clientFD, F_SETFL, O_NONBLOCK)
 
+            guard clients.count < DaemonProtocol.maxConcurrentClients else {
+                Darwin.close(clientFD)
+                continue
+            }
+
             guard UnixSocketWire.verifyPeerSameUser(fd: clientFD) else {
                 Darwin.close(clientFD)
                 continue
@@ -218,6 +263,66 @@ final class DaemonServer: @unchecked Sendable {
             connection.start()
         }
     }
+
+    private static func generateRandomAuthToken() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw DaemonWireError.daemonError(
+                code: "TOKEN_GEN_FAILED",
+                message: "SecRandomCopyBytes failed with status \(status)."
+            )
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func writeAuthTokenAtomically(_ token: String, to path: String) throws {
+        let dirPath = (path as NSString).deletingLastPathComponent
+        let tmpPath = (dirPath as NSString).appendingPathComponent(".macsshd.token.tmp.\(getpid()).\(UUID().uuidString)")
+        let fd = Darwin.open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw DaemonWireError.daemonError(
+                code: "TOKEN_WRITE_FAILED",
+                message: "Failed to create temporary auth token file: \(String(cString: strerror(errno)))"
+            )
+        }
+
+        let tokenBytes = Array(token.utf8)
+        var writeErr: Int32 = 0
+        tokenBytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if n > 0 {
+                    offset += n
+                    continue
+                }
+                if n < 0 && errno == EINTR { continue }
+                writeErr = n == 0 ? EIO : errno
+                break
+            }
+        }
+
+        let closeRC = Darwin.close(fd)
+        if writeErr != 0 || closeRC != 0 {
+            _ = Darwin.unlink(tmpPath)
+            let code = writeErr != 0 ? writeErr : errno
+            throw DaemonWireError.daemonError(
+                code: "TOKEN_WRITE_FAILED",
+                message: "Failed to write auth token file: \(String(cString: strerror(code)))"
+            )
+        }
+
+        if Darwin.rename(tmpPath, path) != 0 {
+            let err = errno
+            _ = Darwin.unlink(tmpPath)
+            throw DaemonWireError.daemonError(
+                code: "TOKEN_WRITE_FAILED",
+                message: "Failed to atomically install auth token file: \(String(cString: strerror(err)))"
+            )
+        }
+    }
 }
 
 /// Represents an individual Unix socket connection from `macssh-cli` or `MacSSH.app`.
@@ -226,19 +331,25 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     private static let outputHighWaterMark = 512 * 1024
     private static let outputLowWaterMark = 128 * 1024
     private static let outputHardLimit = 4 * 1024 * 1024
+    private static let readBufferShrinkThreshold = 128 * 1024
 
     let id = UUID()
-    let fd: Int32
+    private let fdBox: ManagedFD
     unowned let server: DaemonServer
     let registry: SessionRegistry
     let queue: DispatchQueue
 
     private var readSource: DispatchSourceRead?
     private var writeSource: DispatchSourceWrite?
+    private var isWriteSourceSuspended = false
+    private var idleTimer: DispatchSourceTimer?
+    private var writeStallTimer: DispatchSourceTimer?
+    private var readTempBuffer = [UInt8](repeating: 0, count: 65536)
     private var readBuffer = Data()
     private var readOffset = 0
     private var outputQueue = NonBlockingByteQueue()
     private var isClosed = false
+    private var isAuthenticated = false
     private var shouldCloseAfterFlush = false
     private(set) var isOutputBackpressured = false
     private(set) var attachedSessionKey: String?
@@ -249,24 +360,30 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         registry: SessionRegistry,
         queue: DispatchQueue
     ) {
-        self.fd = fd
+        self.fdBox = ManagedFD(fd)
         self.server = server
         self.registry = registry
         self.queue = queue
     }
 
     func start() {
+        let fd = fdBox.rawFD
+        guard fd >= 0 else { return }
         registry.incrementActiveClients()
 
+        let box = fdBox
+        box.retainSource()
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
             self?.handleReadable()
         }
-        source.setCancelHandler { [weak self] in
-            self?.closeConnection()
+        source.setCancelHandler {
+            box.releaseSource()
         }
         self.readSource = source
         source.resume()
+
+        armIdleTimer()
     }
 
     func closeConnection() {
@@ -274,11 +391,24 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         isClosed = true
         shouldCloseAfterFlush = false
 
+        cancelIdleTimer()
+        cancelWriteStallTimer()
+
         readSource?.cancel()
         readSource = nil
 
-        disarmWriteSource()
+        if let wSource = writeSource {
+            if isWriteSourceSuspended {
+                wSource.resume()
+                isWriteSourceSuspended = false
+            }
+            wSource.cancel()
+            writeSource = nil
+        }
+
         outputQueue.removeAll()
+        readBuffer.removeAll(keepingCapacity: false)
+        readOffset = 0
         isOutputBackpressured = false
 
         if let sessionKey = attachedSessionKey {
@@ -286,9 +416,52 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             registry.detachClient(id: id, from: sessionKey)
         }
 
-        Darwin.close(fd)
+        // Close socket strictly after readSource & writeSource cancel handlers complete.
+        fdBox.requestClose()
         registry.decrementActiveClients()
         server.removeClient(id: id)
+    }
+
+    // MARK: - Timers (Idle & Write-Stall Watchdog)
+
+    private func armIdleTimer() {
+        guard !isClosed, attachedSessionKey == nil else { return }
+        cancelIdleTimer()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + DaemonProtocol.clientIdleTimeoutSeconds)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isClosed, self.attachedSessionKey == nil else { return }
+            self.closeConnection()
+        }
+        self.idleTimer = timer
+        timer.resume()
+    }
+
+    private func cancelIdleTimer() {
+        idleTimer?.cancel()
+        idleTimer = nil
+    }
+
+    private func armOrResetWriteStallTimer() {
+        guard !isClosed else { return }
+        if let timer = writeStallTimer {
+            timer.schedule(deadline: .now() + DaemonProtocol.clientWriteStallTimeoutSeconds)
+            return
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + DaemonProtocol.clientWriteStallTimeoutSeconds)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isClosed, self.isOutputBackpressured else { return }
+            // Wedged client made zero write progress while backpressured: evict so PTY resumes.
+            self.closeConnection()
+        }
+        self.writeStallTimer = timer
+        timer.resume()
+    }
+
+    private func cancelWriteStallTimer() {
+        writeStallTimer?.cancel()
+        writeStallTimer = nil
     }
 
     // MARK: - SessionClientBridge
@@ -312,7 +485,8 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     // MARK: - Non-Blocking Write Queue
 
     private func enqueueFrame(kind: DaemonFrameKind, payload: Data, closeAfterFlush: Bool = false) {
-        guard !isClosed else { return }
+        let fd = fdBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
         guard let frame = try? UnixSocketWire.encodeFrame(kind: kind, payload: payload) else {
             closeConnection()
             return
@@ -365,7 +539,11 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         }
 
         if outputQueue.byteCount >= Self.outputHighWaterMark {
+            let becameBackpressured = !isOutputBackpressured
             isOutputBackpressured = true
+            if becameBackpressured || writeStallTimer == nil {
+                armOrResetWriteStallTimer()
+            }
         }
 
         if !outputQueue.isEmpty {
@@ -376,30 +554,48 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     }
 
     private func armWriteSourceIfNeeded() {
-        guard writeSource == nil, !isClosed else { return }
+        let fd = fdBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
+        if let source = writeSource {
+            if isWriteSourceSuspended {
+                isWriteSourceSuspended = false
+                source.resume()
+            }
+            return
+        }
+        let box = fdBox
+        box.retainSource()
         let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
             self?.handleWritable()
         }
+        source.setCancelHandler {
+            box.releaseSource()
+        }
         self.writeSource = source
+        self.isWriteSourceSuspended = false
         source.resume()
     }
 
     private func disarmWriteSource() {
-        writeSource?.cancel()
-        writeSource = nil
+        guard let source = writeSource, !isWriteSourceSuspended else { return }
+        isWriteSourceSuspended = true
+        source.suspend()
     }
 
     private func handleWritable() {
-        guard !isClosed else { return }
+        let fd = fdBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
         if outputQueue.isEmpty {
             disarmWriteSource()
+            cancelWriteStallTimer()
             if shouldCloseAfterFlush {
                 closeConnection()
             }
             return
         }
 
+        let beforeBytes = outputQueue.byteCount
         switch outputQueue.flush(to: fd, maxBytes: 256 * 1024) {
         case .error:
             closeConnection()
@@ -408,15 +604,21 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             break
         }
 
+        let madeProgress = outputQueue.byteCount < beforeBytes
+
         if isOutputBackpressured && outputQueue.byteCount <= Self.outputLowWaterMark {
             isOutputBackpressured = false
+            cancelWriteStallTimer()
             if let key = attachedSessionKey {
                 registry.updateReadFlowControl(for: key)
             }
+        } else if isOutputBackpressured && madeProgress {
+            armOrResetWriteStallTimer()
         }
 
         if outputQueue.isEmpty {
             disarmWriteSource()
+            cancelWriteStallTimer()
             if shouldCloseAfterFlush {
                 closeConnection()
             }
@@ -426,17 +628,17 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     // MARK: - Framing & Dispatch
 
     private func handleReadable() {
-        guard !isClosed else { return }
-        var temp = [UInt8](repeating: 0, count: 65536)
+        let fd = fdBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
         var bytesReadThisTurn = 0
         let maxReadPerTurn = 256 * 1024
 
         while bytesReadThisTurn < maxReadPerTurn {
-            let chunkLimit = min(temp.count, maxReadPerTurn - bytesReadThisTurn)
-            let n = Darwin.read(fd, &temp, chunkLimit)
+            let chunkLimit = min(readTempBuffer.count, maxReadPerTurn - bytesReadThisTurn)
+            let n = Darwin.read(fd, &readTempBuffer, chunkLimit)
             if n > 0 {
                 bytesReadThisTurn += n
-                readBuffer.append(temp, count: n)
+                readBuffer.append(readTempBuffer, count: n)
                 continue
             }
             if n == 0 {
@@ -484,7 +686,11 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         }
 
         if readOffset >= readBuffer.count {
-            readBuffer.removeAll(keepingCapacity: true)
+            if readBuffer.count > Self.readBufferShrinkThreshold {
+                readBuffer = Data()
+            } else {
+                readBuffer.removeAll(keepingCapacity: true)
+            }
             readOffset = 0
         } else if readOffset >= 65536 {
             readBuffer.removeSubrange(0..<readOffset)
@@ -493,6 +699,25 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     }
 
     private func handleFrame(kind: DaemonFrameKind, payload: Data) {
+        if !isAuthenticated {
+            guard kind == .controlRequest else {
+                sendResponse(.error(code: "UNAUTHORIZED", message: "Invalid daemon auth token"), closeAfterFlush: true)
+                return
+            }
+            do {
+                let envelope = try UnixSocketWire.decodeRequest(payload)
+                guard server.verifyAuthToken(envelope.authToken) else {
+                    sendResponse(.error(code: "UNAUTHORIZED", message: "Invalid daemon auth token"), closeAfterFlush: true)
+                    return
+                }
+                isAuthenticated = true
+                handleControlRequest(envelope.control)
+            } catch {
+                sendResponse(.error(code: "DECODE_ERROR", message: error.localizedDescription), closeAfterFlush: true)
+            }
+            return
+        }
+
         if let sessionKey = attachedSessionKey {
             // Long-lived streaming bridge session
             switch kind {
@@ -505,21 +730,20 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             case .streamRedraw:
                 registry.redraw(sessionKey: sessionKey)
             case .controlRequest:
-                if let request = try? UnixSocketWire.decodeControlRequest(payload) {
-                    handleControlRequest(request)
+                if let envelope = try? UnixSocketWire.decodeRequest(payload) {
+                    handleControlRequest(envelope.control)
                 }
             default:
                 break
             }
         } else {
-            // Initial request state
             guard kind == .controlRequest else {
                 sendResponse(.error(code: "INVALID_FRAME", message: "Expected control request."), closeAfterFlush: true)
                 return
             }
             do {
-                let request = try UnixSocketWire.decodeControlRequest(payload)
-                handleControlRequest(request)
+                let envelope = try UnixSocketWire.decodeRequest(payload)
+                handleControlRequest(envelope.control)
             } catch {
                 sendResponse(.error(code: "DECODE_ERROR", message: error.localizedDescription), closeAfterFlush: true)
             }
@@ -548,6 +772,13 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             let attr,
             let attachStream
         ):
+            if attachStream && self.attachedSessionKey != nil {
+                sendResponse(
+                    .error(code: "ALREADY_ATTACHED", message: "Connection is already attached to a session."),
+                    closeAfterFlush: false
+                )
+                return
+            }
             do {
                 let (summary, replayData, session) = try registry.openOrAttach(
                     sessionKey: sessionKey,
@@ -564,18 +795,19 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 )
                 if attachStream {
                     self.attachedSessionKey = session.sessionKey
+                    cancelIdleTimer()
                     sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: false)
                 } else {
                     sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: true)
                 }
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
-                    sendResponse(.error(code: code, message: message), closeAfterFlush: true)
+                    sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
                 } else {
-                    sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: true)
+                    sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
                 }
             } catch {
-                sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: true)
+                sendResponse(.error(code: "OPEN_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
         case .listSessions:
@@ -584,8 +816,26 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
 
         case .captureSession(let target, let full, let lastCommandOnly):
             do {
-                let (summary, text) = try registry.capture(target: target, full: full, lastCommandOnly: lastCommandOnly)
-                sendResponse(.captured(summary: summary, text: text), closeAfterFlush: attachedSessionKey == nil)
+                let snapshot = try registry.captureSnapshot(target: target)
+                let closeAfter = attachedSessionKey == nil
+                let targetQueue = queue
+                // Offload VT100/ANSI rendering off registry.queue to avoid blocking interactive PTY I/O.
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let renderer = ScreenRenderer(columns: snapshot.columns, rows: snapshot.rows)
+                    renderer.feed(snapshot.replayData)
+                    let rendered = renderer.render(includeScrollback: full, lastCommandOnly: lastCommandOnly)
+                    let capped = ScreenRenderer.truncateUTF8Lines(
+                        rendered,
+                        maxByteCount: DaemonProtocol.maxCapturedTextByteCount
+                    )
+                    targetQueue.async { [weak self] in
+                        guard let self, !self.isClosed else { return }
+                        self.sendResponse(
+                            .captured(summary: snapshot.summary, text: capped),
+                            closeAfterFlush: closeAfter && self.attachedSessionKey == nil
+                        )
+                    }
+                }
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
                     sendResponse(.error(code: code, message: message), closeAfterFlush: attachedSessionKey == nil)
@@ -610,9 +860,9 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 sendResponse(.error(code: "SEND_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
-        case .closeSession(let target):
+        case .closeSession(let target, let exactMatchOnly):
             do {
-                try registry.closeSession(target: target)
+                try registry.closeSession(target: target, exactMatchOnly: exactMatchOnly)
                 sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
@@ -624,9 +874,9 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 sendResponse(.error(code: "CLOSE_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
-        case .detachSession(let target):
+        case .detachSession(let target, let exactMatchOnly):
             do {
-                try registry.detachSession(target: target)
+                try registry.detachSession(target: target, exactMatchOnly: exactMatchOnly)
                 sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
@@ -638,9 +888,9 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 sendResponse(.error(code: "DETACH_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
             }
 
-        case .setAttributes(let target, let attributes):
+        case .setAttributes(let target, let attributes, let exactMatchOnly):
             do {
-                try registry.setAttributes(target: target, attributes: attributes)
+                try registry.setAttributes(target: target, attributes: attributes, exactMatchOnly: exactMatchOnly)
                 sendResponse(.ok, closeAfterFlush: attachedSessionKey == nil)
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {
@@ -650,15 +900,6 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 }
             } catch {
                 sendResponse(.error(code: "SET_ATTR_FAILED", message: error.localizedDescription), closeAfterFlush: attachedSessionKey == nil)
-            }
-
-        case .shutdownIfIdle:
-            let canShutdown = registry.shutdownIfIdle()
-            sendResponse(.ok, closeAfterFlush: true)
-            if canShutdown {
-                queue.async { [weak server] in
-                    server?.stopAndExit()
-                }
             }
         }
     }

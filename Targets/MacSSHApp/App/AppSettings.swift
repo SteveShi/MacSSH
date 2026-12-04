@@ -88,11 +88,15 @@ final class AppSettings {
     }
 
     var showLocalInspector: Bool {
-        didSet { save() }
+        didSet {
+            UserDefaults.standard.set(showLocalInspector, forKey: Keys.showLocalInspector)
+        }
     }
 
     var showRemoteInspector: Bool {
-        didSet { save() }
+        didSet {
+            UserDefaults.standard.set(showRemoteInspector, forKey: Keys.showRemoteInspector)
+        }
     }
 
     var fontSize: Double {
@@ -112,10 +116,15 @@ final class AppSettings {
     var theme: TerminalTheme {
         didSet {
             save()
-            // Theme is only mutated from UI (Settings) on the main thread.
             let newTheme = theme
-            MainActor.assumeIsolated {
-                AppearanceController.shared.apply(newTheme)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    AppearanceController.shared.apply(newTheme)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    AppearanceController.shared.apply(newTheme)
+                }
             }
             NotificationCenter.default.post(name: .terminalAppearanceDidChange, object: self)
         }
@@ -328,7 +337,17 @@ final class AppSettings {
         showRemoteInspector = defaults.object(forKey: Keys.showRemoteInspector) as? Bool ?? true
     }
 
+    private static let cachedAvailableFontsLock = NSLock()
+    private nonisolated(unsafe) static var cachedAvailableFonts: [String]?
+
     var availableFonts: [String] {
+        Self.cachedAvailableFontsLock.lock()
+        if let cached = Self.cachedAvailableFonts {
+            Self.cachedAvailableFontsLock.unlock()
+            return cached
+        }
+        Self.cachedAvailableFontsLock.unlock()
+
         let families = NSFontManager.shared.availableFontFamilies
         let keywords = ["mono", "nerd", "code", "console", "terminal", "courier", "menlo", "monaco", "jetbrains", "fira", "hack", "source", "cascadia", "inconsolata", "meslo", "symbols"]
         let monospaced = families.filter { family in
@@ -370,7 +389,12 @@ final class AppSettings {
         let top = preferred.filter { monospaced.contains($0) }
         let rest = monospaced.filter { !preferred.contains($0) }.sorted()
         let result = top + rest
-        return result.isEmpty ? ["SF Mono", "Menlo", "Monaco"] : result
+        let resolved = result.isEmpty ? ["SF Mono", "Menlo", "Monaco"] : result
+
+        Self.cachedAvailableFontsLock.lock()
+        Self.cachedAvailableFonts = resolved
+        Self.cachedAvailableFontsLock.unlock()
+        return resolved
     }
 
     var backgroundColor: Color {
@@ -419,12 +443,14 @@ final class AppSettings {
         // NOTE: syncGithubToken / syncDropboxToken / syncMasterPassword are
         // secrets — persisted to the Keychain, never to UserDefaults.
         defaults.set(syncGithubGistId, forKey: Keys.syncGithubGistId)
+        defaults.set(syncEncryptData, forKey: Keys.syncEncryptData)
         defaults.set(syncLastTime, forKey: Keys.syncLastTime)
         defaults.set(syncLastStatus, forKey: Keys.syncLastStatus)
         defaults.set(restoreLocalTerminalHistory, forKey: Keys.restoreLocalTerminalHistory)
         defaults.set(scrollbackHistoryLimit, forKey: Keys.scrollbackHistoryLimit)
         defaults.set(keepLocalSessionsAlive, forKey: Keys.keepLocalSessionsAlive)
-        defaults.set(showLocalInspector, forKey: Keys.showLocalInspector)
-        defaults.set(showRemoteInspector, forKey: Keys.showRemoteInspector)
+        // NOTE: showLocalInspector / showRemoteInspector are written directly by
+        // their own didSet and by tab toggles so saving unrelated settings never
+        // overwrites the user's current inspector visibility preference.
     }
 }

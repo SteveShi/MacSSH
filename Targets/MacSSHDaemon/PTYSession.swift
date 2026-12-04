@@ -83,7 +83,8 @@ final class PTYSession: @unchecked Sendable {
     let shellPath: String
     let shellBasename: String
     let childPID: pid_t
-    private(set) var masterFD: Int32
+    private let masterFDBox: ManagedFD
+    var masterFD: Int32 { masterFDBox.rawFD }
     private(set) var columns: UInt16
     private(set) var rows: UInt16
     private(set) var foregroundProcessName: String
@@ -95,6 +96,7 @@ final class PTYSession: @unchecked Sendable {
     var replayBuffer: Data { replayRing.snapshot() }
     private(set) var isClosed = false
     private var isReadSuspended = false
+    private var isWriteSuspended = false
 
     var onOutput: ((String, Data) -> Void)?
     var onExit: ((String, Int32) -> Void)?
@@ -107,12 +109,18 @@ final class PTYSession: @unchecked Sendable {
     private var killGraceTimer: DispatchSourceTimer?
     private var exitPollTimer: DispatchSourceTimer?
 
-    private var pendingInput: [UInt8] = []
+    private var pendingInput = NonBlockingByteQueue()
+    private var readTempBuffer = [UInt8](repeating: 0, count: 65536)
     private var lastMetadataRefreshNs: UInt64 = 0
     private var hasReapedChild = false
     private var exitNotified = false
     private var reapedExitCode: Int32 = 0
     private var exitPollAttempts = 0
+
+    private static let allowedDaemonEnvKeys: Set<String> = [
+        "HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
+        "TMPDIR", "TERM", "TERM_PROGRAM", "COLORTERM", "SSH_AUTH_SOCK"
+    ]
 
     private static let knownShellNames: Set<String> = [
         "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"
@@ -190,6 +198,13 @@ final class PTYSession: @unchecked Sendable {
         }
         _ = fcntl(errPipe[0], F_SETFD, FD_CLOEXEC)
         _ = fcntl(errPipe[1], F_SETFD, FD_CLOEXEC)
+        let errReadFlags = fcntl(errPipe[0], F_GETFL)
+        if errReadFlags >= 0 {
+            _ = fcntl(errPipe[0], F_SETFL, errReadFlags | O_NONBLOCK)
+        }
+
+        // Precompute FD upper bound before forkpty so the child only performs async-signal-safe calls.
+        let maxCloseFD = min(max(Int32(getdtablesize()), 3), 1024)
 
         var ws = winsize(
             ws_row: clampedRows,
@@ -205,6 +220,13 @@ final class PTYSession: @unchecked Sendable {
                 if pid == 0 {
                     // Child process: strictly async-signal-safe calls only.
                     Darwin.close(errPipe[0])
+                    var fd: Int32 = 3
+                    while fd < maxCloseFD {
+                        if fd != errPipe[1] {
+                            Darwin.close(fd)
+                        }
+                        fd += 1
+                    }
 
                     var emptyMask = sigset_t()
                     sigemptyset(&emptyMask)
@@ -254,24 +276,6 @@ final class PTYSession: @unchecked Sendable {
             throw PTYSessionError.forkptyFailed(errno)
         }
 
-        Darwin.close(errPipe[1])
-        var childFailure: (Int32, Int32) = (0, 0)
-        let failureBytesRead: Int = withUnsafeMutableBytes(of: &childFailure) { raw in
-            while true {
-                let n = Darwin.read(errPipe[0], raw.baseAddress, raw.count)
-                if n < 0 && errno == EINTR { continue }
-                return n
-            }
-        }
-        Darwin.close(errPipe[0])
-
-        if failureBytesRead > 0 && childFailure.0 != 0 {
-            if master >= 0 { Darwin.close(master) }
-            var status: Int32 = 0
-            _ = waitpid(spawnedPID, &status, 0)
-            throw PTYSessionError.execFailed(step: childFailure.0, errno: childFailure.1, path: executablePath)
-        }
-
         let fdFlags = fcntl(master, F_GETFD)
         if fdFlags >= 0 {
             _ = fcntl(master, F_SETFD, fdFlags | FD_CLOEXEC)
@@ -281,22 +285,64 @@ final class PTYSession: @unchecked Sendable {
             _ = fcntl(master, F_SETFL, flFlags | O_NONBLOCK)
         }
 
-        self.childPID = spawnedPID
-        self.masterFD = master
-    }
-
-    deinit {
-        if masterFD >= 0 {
-            Darwin.close(masterFD)
+        Darwin.close(errPipe[1])
+        var childFailure: (Int32, Int32) = (0, 0)
+        let failureBytesRead: Int = withUnsafeMutableBytes(of: &childFailure) { raw in
+            guard let base = raw.baseAddress else { return 0 }
+            let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ 5_000_000_000
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.read(errPipe[0], base.advanced(by: offset), raw.count - offset)
+                if n > 0 {
+                    offset += n
+                    continue
+                }
+                if n == 0 {
+                    break
+                }
+                if errno == EINTR { continue }
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if now >= deadlineNs {
+                        break
+                    }
+                    let remainingMs = max(1, min(100, Int32((deadlineNs - now) / 1_000_000)))
+                    var pfd = pollfd(fd: errPipe[0], events: Int16(POLLIN), revents: 0)
+                    _ = Darwin.poll(&pfd, 1, remainingMs)
+                    continue
+                }
+                break
+            }
+            return offset
         }
+        Darwin.close(errPipe[0])
+
+        if failureBytesRead > 0 && childFailure.0 != 0 {
+            if master >= 0 { Darwin.close(master) }
+            var status: Int32 = 0
+            var rc: pid_t
+            repeat {
+                rc = waitpid(spawnedPID, &status, 0)
+            } while rc < 0 && errno == EINTR
+            throw PTYSessionError.execFailed(step: childFailure.0, errno: childFailure.1, path: executablePath)
+        }
+
+        self.childPID = spawnedPID
+        self.masterFDBox = ManagedFD(master)
     }
 
     func start() {
-        guard !isClosed, masterFD >= 0 else { return }
+        let fd = masterFDBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
 
-        let rSource = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: queue)
+        let fdBox = masterFDBox
+        fdBox.retainSource()
+        let rSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         rSource.setEventHandler { [weak self] in
             self?.handleReadable()
+        }
+        rSource.setCancelHandler {
+            fdBox.releaseSource()
         }
         self.readSource = rSource
         rSource.resume()
@@ -324,51 +370,32 @@ final class PTYSession: @unchecked Sendable {
         refreshProcessMetadata(force: true)
     }
 
-    /// Writes input bytes to the PTY master without blocking or dropping bytes when exceeding XNU TTYHOG.
+    /// Writes input bytes to the PTY master without blocking or truncating when exceeding XNU TTYHOG.
     @discardableResult
     func write(_ data: Data) -> Bool {
-        guard !isClosed, masterFD >= 0 else { return false }
+        let fd = masterFDBox.rawFD
+        guard !isClosed, fd >= 0 else { return false }
         guard !data.isEmpty else { return true }
+        guard pendingInput.byteCount + data.count <= DaemonProtocol.maxPendingInputByteCount else {
+            return false
+        }
 
-        if pendingInput.isEmpty {
-            var writtenCount = 0
-            let total = data.count
-            let failed: Bool = data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return false }
-                while writtenCount < total {
-                    let n = Darwin.write(masterFD, base.advanced(by: writtenCount), total - writtenCount)
-                    if n > 0 {
-                        writtenCount += n
-                        continue
-                    }
-                    if n < 0 && errno == EINTR {
-                        continue
-                    }
-                    if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-                        return false
-                    }
-                    return true
-                }
-                return false
-            }
-            if failed {
-                return false
-            }
-            if writtenCount == total {
+        let wasEmpty = pendingInput.isEmpty
+        pendingInput.enqueue(data)
+
+        if wasEmpty {
+            switch pendingInput.flush(to: fd) {
+            case .drained:
                 return true
-            }
-            let remaining = data.dropFirst(writtenCount)
-            guard pendingInput.count + remaining.count <= DaemonProtocol.maxPendingInputByteCount else {
+            case .wouldBlock, .budgetReached:
+                armWriteSourceIfNeeded()
+                return true
+            case .error:
+                pendingInput.removeAll()
+                disarmWriteSource()
                 return false
             }
-            pendingInput.append(contentsOf: remaining)
-            armWriteSourceIfNeeded()
-            return true
         } else {
-            guard pendingInput.count + data.count <= DaemonProtocol.maxPendingInputByteCount else {
-                return false
-            }
-            pendingInput.append(contentsOf: data)
             armWriteSourceIfNeeded()
             return true
         }
@@ -493,18 +520,18 @@ final class PTYSession: @unchecked Sendable {
     /// Returns `true` if EOF or terminal hangup occurred.
     @discardableResult
     private func drainRemainingOutput(maxBytes: Int) -> Bool {
-        guard masterFD >= 0 else { return true }
-        var temp = [UInt8](repeating: 0, count: 65536)
+        let fd = masterFDBox.rawFD
+        guard fd >= 0 else { return true }
         var reachedEOF = false
         var totalRead = 0
 
         while totalRead < maxBytes {
-            let chunkLimit = min(temp.count, maxBytes - totalRead)
-            let n = Darwin.read(masterFD, &temp, chunkLimit)
+            let chunkLimit = min(readTempBuffer.count, maxBytes - totalRead)
+            let n = Darwin.read(fd, &readTempBuffer, chunkLimit)
             if n > 0 {
                 totalRead += n
-                let chunk = Data(bytes: temp, count: n)
-                temp.withUnsafeBytes { rawBuffer in
+                let chunk = Data(bytes: readTempBuffer, count: n)
+                readTempBuffer.withUnsafeBytes { rawBuffer in
                     replayRing.append(UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(n)))
                 }
                 onOutput?(sessionKey, chunk)
@@ -531,22 +558,38 @@ final class PTYSession: @unchecked Sendable {
     }
 
     private func armWriteSourceIfNeeded() {
-        guard writeSource == nil, !isClosed, masterFD >= 0 else { return }
-        let wSource = DispatchSource.makeWriteSource(fileDescriptor: masterFD, queue: queue)
+        let fd = masterFDBox.rawFD
+        guard !isClosed, fd >= 0 else { return }
+        if let wSource = writeSource {
+            if isWriteSuspended {
+                isWriteSuspended = false
+                wSource.resume()
+            }
+            return
+        }
+        let fdBox = masterFDBox
+        fdBox.retainSource()
+        let wSource = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
         wSource.setEventHandler { [weak self] in
             self?.handleWritable()
         }
+        wSource.setCancelHandler {
+            fdBox.releaseSource()
+        }
         self.writeSource = wSource
+        self.isWriteSuspended = false
         wSource.resume()
     }
 
     private func disarmWriteSource() {
-        writeSource?.cancel()
-        writeSource = nil
+        guard let wSource = writeSource, !isWriteSuspended else { return }
+        isWriteSuspended = true
+        wSource.suspend()
     }
 
     private func handleWritable() {
-        guard !isClosed, masterFD >= 0 else {
+        let fd = masterFDBox.rawFD
+        guard !isClosed, fd >= 0 else {
             pendingInput.removeAll()
             disarmWriteSource()
             return
@@ -556,39 +599,13 @@ final class PTYSession: @unchecked Sendable {
             return
         }
 
-        var writtenCount = 0
-        let total = pendingInput.count
-        var fatalError = false
-
-        pendingInput.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            while writtenCount < total {
-                let n = Darwin.write(masterFD, base.advanced(by: writtenCount), total - writtenCount)
-                if n > 0 {
-                    writtenCount += n
-                    continue
-                }
-                if n < 0 && errno == EINTR {
-                    continue
-                }
-                if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-                    break
-                }
-                fatalError = true
-                break
-            }
-        }
-
-        if fatalError {
-            pendingInput.removeAll()
+        switch pendingInput.flush(to: fd) {
+        case .drained:
             disarmWriteSource()
-            return
-        }
-
-        if writtenCount > 0 {
-            pendingInput.removeFirst(writtenCount)
-        }
-        if pendingInput.isEmpty {
+        case .wouldBlock, .budgetReached:
+            break
+        case .error:
+            pendingInput.removeAll()
             disarmWriteSource()
         }
     }
@@ -627,7 +644,10 @@ final class PTYSession: @unchecked Sendable {
         if hasReapedChild { return true }
         guard childPID > 0 else { return true }
         var status: Int32 = 0
-        let rc = waitpid(childPID, &status, WNOHANG)
+        var rc: pid_t
+        repeat {
+            rc = waitpid(childPID, &status, WNOHANG)
+        } while rc < 0 && errno == EINTR
         if rc == childPID {
             hasReapedChild = true
             reapedExitCode = Self.decodeWaitStatus(status)
@@ -658,7 +678,14 @@ final class PTYSession: @unchecked Sendable {
             readSource = nil
         }
 
-        disarmWriteSource()
+        if let wSource = writeSource {
+            if isWriteSuspended {
+                wSource.resume()
+                isWriteSuspended = false
+            }
+            wSource.cancel()
+            writeSource = nil
+        }
         pendingInput.removeAll()
 
         processSource?.cancel()
@@ -673,12 +700,14 @@ final class PTYSession: @unchecked Sendable {
         exitPollTimer?.cancel()
         exitPollTimer = nil
 
-        if masterFD >= 0 {
-            Darwin.close(masterFD)
-            masterFD = -1
-        }
+        // Close masterFD strictly after all DispatchSources have fired their cancel handlers.
+        masterFDBox.requestClose()
 
         _ = pollChildExitNonBlocking()
+        if !hasReapedChild && childPID > 0 {
+            hasReapedChild = true
+            ProcessReaper.shared.reap(pid: childPID)
+        }
 
         if !exitNotified {
             exitNotified = true
@@ -789,17 +818,35 @@ final class PTYSession: @unchecked Sendable {
         shortID: UInt64,
         sessionKey: String
     ) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
+        // Start from a minimal safe allowlist from daemon env so daemon startup secrets
+        // are never leaked into child shells.
+        var env: [String: String] = [:]
+        for (key, value) in ProcessInfo.processInfo.environment where allowedDaemonEnvKeys.contains(key) {
+            env[key] = value
+        }
+
+        if let custom {
+            for (k, v) in custom {
+                if k.uppercased().hasPrefix("DYLD_") {
+                    continue
+                }
+                if k == "TERM" && (v.isEmpty || v == "dumb") {
+                    continue
+                }
+                env[k] = v
+            }
+        }
+
         if env["TERM"] == nil || env["TERM"] == "dumb" || env["TERM"]?.isEmpty == true {
             env["TERM"] = "xterm-256color"
         }
-        if env["COLORTERM"] == nil {
+        if env["COLORTERM"] == nil || env["COLORTERM"]?.isEmpty == true {
             env["COLORTERM"] = "truecolor"
         }
-        if env["TERM_PROGRAM"] == nil {
+        if env["TERM_PROGRAM"] == nil || env["TERM_PROGRAM"]?.isEmpty == true {
             env["TERM_PROGRAM"] = "ghostty"
         }
-        if env["TERM_PROGRAM_VERSION"] == nil {
+        if env["TERM_PROGRAM_VERSION"] == nil || env["TERM_PROGRAM_VERSION"]?.isEmpty == true {
             env["TERM_PROGRAM_VERSION"] = "1.1.2"
         }
         if env["LANG"] == nil || env["LANG"]?.isEmpty == true {
@@ -808,9 +855,6 @@ final class PTYSession: @unchecked Sendable {
         if env["HOME"] == nil || env["HOME"]?.isEmpty == true {
             env["HOME"] = NSHomeDirectory()
         }
-        env["SHELL"] = shellPath
-        env["MACSSH_SESSION_ID"] = String(shortID)
-        env["MACSSH_SESSION_KEY"] = sessionKey
 
         // Ensure standard Homebrew & system paths are present when spawned from a GUI bundle.
         let standardPaths = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -821,17 +865,12 @@ final class PTYSession: @unchecked Sendable {
         }
         env["PATH"] = pathParts.joined(separator: ":")
 
-        if let custom {
-            for (k, v) in custom {
-                if k == "TERM" && (v.isEmpty || v == "dumb") {
-                    continue
-                }
-                env[k] = v
-            }
-        }
-        if env["TERM"] == nil || env["TERM"] == "dumb" || env["TERM"]?.isEmpty == true {
-            env["TERM"] = "xterm-256color"
-        }
+        // Apply authoritative session identity & shell AFTER merging custom env so nested
+        // `macssh new` calls cannot overwrite the new session's metadata.
+        env["SHELL"] = shellPath
+        env["MACSSH_SESSION_ID"] = String(shortID)
+        env["MACSSH_SESSION_KEY"] = sessionKey
+
         return env
     }
 
@@ -857,7 +896,7 @@ final class PTYSession: @unchecked Sendable {
             argv[0] = resolved
             return (resolved, argv)
         }
-        return (shellPath, [shellPath, "-l", "-c", command.joined(separator: " ")])
+        return (shellPath, [shellPath, "-l", "-c", "exec \"$@\"", "_"] + command)
     }
 
     private static func resolveExecutableInPath(_ name: String, pathEnv: String?) -> String? {

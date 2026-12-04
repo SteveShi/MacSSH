@@ -168,7 +168,7 @@ struct TerminalStatusBar: View {
 struct LocalTerminalStatusBar: View {
     let tab: LocalTerminalTab
     var isDarkMode: Bool = true
-    var keepLocalSessionsAlive: Bool = true
+    @State private var shellName: String = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { context in
@@ -182,14 +182,14 @@ struct LocalTerminalStatusBar: View {
                     Text(shellName)
                         .foregroundStyle(Color.secondary)
 
-                    if keepLocalSessionsAlive {
+                    if tab.isDaemonBacked {
                         Image(systemName: "bolt.horizontal.circle.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                             .help(String(localized: "Persistent session managed by macsshd"))
                     }
 
-                    Text("\(String(localized: "已连接")) \(durationString(from: tab.connectedAt, to: context.date))")
+                    Text("\(String(localized: "Connected")) \(durationString(from: tab.connectedAt, to: context.date))")
                         .foregroundStyle(.tertiary)
                 }
 
@@ -226,10 +226,12 @@ struct LocalTerminalStatusBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
-    }
-
-    private var shellName: String {
-        LocalProcessMonitor.shared.processName(for: tab)
+        .task(id: tab.id) {
+            while !Task.isCancelled {
+                shellName = await LocalProcessMonitor.shared.refreshProcessName(for: tab)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+        }
     }
 
     private func durationString(from start: Date, to now: Date) -> String {
@@ -253,48 +255,49 @@ struct LocalTerminalStatusBar: View {
 final class LocalProcessMonitor {
     static let shared = LocalProcessMonitor()
 
+    private static let queryQueue = DispatchQueue(label: "com.steveshi.macssh.process-monitor", qos: .utility)
+
     private var cache: [UUID: String] = [:]
     private var lastQueryTime: [UUID: Date] = [:]
-    private var inFlightQueries: Set<UUID> = []
 
-    func processName(for tab: LocalTerminalTab) -> String {
+    func refreshProcessName(for tab: LocalTerminalTab) async -> String {
         let id = tab.id
         let now = Date()
 
-        // Return cached value if query was performed within the last 2 seconds.
+        // Evict stale closed-tab entries periodically so cache does not grow unboundedly.
+        if lastQueryTime.count > 32 {
+            let cutoff = now.addingTimeInterval(-300)
+            for (tabID, ts) in lastQueryTime where ts < cutoff {
+                lastQueryTime.removeValue(forKey: tabID)
+                cache.removeValue(forKey: tabID)
+            }
+        }
+
         if let cached = cache[id], let lastTime = lastQueryTime[id], now.timeIntervalSince(lastTime) < 2.0 {
             return cached
         }
 
-        // Trigger an asynchronous background query if not already in-flight.
-        if !inFlightQueries.contains(id) {
-            inFlightQueries.insert(id)
-            let ptyPid = tab.surfaceView.ptyPID
-            let fgPid = tab.surfaceView.foregroundProcessID
-            let connectedAt = tab.connectedAt
-            let sessionKey = tab.id.uuidString
-            let defaultShell = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
+        let ptyPid = tab.surfaceView.ptyPID
+        let fgPid = tab.surfaceView.foregroundProcessID
+        let connectedAt = tab.connectedAt
+        let sessionKey = tab.isDaemonBacked ? tab.id.uuidString : nil
+        let defaultShell = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
 
-            Task.detached(priority: .utility) {
-                let resolved = Self.resolveForegroundProcess(
+        let resolved: String = await withCheckedContinuation { continuation in
+            Self.queryQueue.async {
+                let name = Self.resolveForegroundProcess(
                     ptyPid: ptyPid,
                     foregroundPid: fgPid,
                     connectedAt: connectedAt,
                     sessionKey: sessionKey
                 ) ?? defaultShell
-                await MainActor.run {
-                    self.cache[id] = resolved
-                    self.lastQueryTime[id] = Date()
-                    self.inFlightQueries.remove(id)
-                }
+                continuation.resume(returning: name)
             }
         }
 
-        if let cached = cache[id] {
-            return cached
-        }
-        let envShell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        return URL(fileURLWithPath: envShell).lastPathComponent
+        self.cache[id] = resolved
+        self.lastQueryTime[id] = Date()
+        return resolved
     }
 
     private struct ProcEntry: Sendable {

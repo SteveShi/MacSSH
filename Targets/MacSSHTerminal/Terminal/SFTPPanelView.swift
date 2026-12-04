@@ -4,7 +4,7 @@ import SSH2Kit
 
 struct SFTPPanelView: View {
     @Bindable var model: SFTPViewModel
-    var settings: AppSettings = AppSettings()
+    @Bindable var settings: AppSettings
     @State private var selection: Set<SFTPItem.ID> = []
     @State private var isDropTargeted = false
 
@@ -21,12 +21,13 @@ struct SFTPPanelView: View {
             // Header
             VStack(spacing: 8) {
                 HStack {
+                    let cannotGoUp = model.currentPath == "." || model.currentPath == "/"
                     Button { model.goUp() } label: {
                         Image(systemName: "chevron.left.2")
                     }
-                    .disabled(model.currentPath == ".")
+                    .disabled(cannotGoUp)
                     .buttonStyle(.plain)
-                    .foregroundStyle(model.currentPath == "." ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+                    .foregroundStyle(cannotGoUp ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
                     
                     Spacer()
                     
@@ -51,10 +52,10 @@ struct SFTPPanelView: View {
                 .padding(.bottom, 4)
                 
                 HStack(spacing: 8) {
-                    Button { download(selectedItems) } label: {
+                    Button { download(selectedDownloadableFiles) } label: {
                         Label(String(localized: "Download"), systemImage: "arrow.down.circle")
                     }
-                    .disabled(selectedItems.isEmpty)
+                    .disabled(selectedDownloadableFiles.isEmpty)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
@@ -195,13 +196,17 @@ struct SFTPPanelView: View {
         .onAppear {
             model.settings = settings
         }
-        .onChange(of: settings.overwriteExistingFiles) { _, _ in
-            model.settings = settings
+        .onChange(of: model.currentPath) { _, _ in
+            selection.removeAll()
         }
     }
 
     private var selectedItems: [SFTPItem] {
-        model.items.filter { selection.contains($0.id) }
+        displayedItems.filter { selection.contains($0.id) }
+    }
+
+    private var selectedDownloadableFiles: [SFTPItem] {
+        selectedItems.filter { !$0.isDirectory }
     }
 
     private func download(_ items: [SFTPItem]) {

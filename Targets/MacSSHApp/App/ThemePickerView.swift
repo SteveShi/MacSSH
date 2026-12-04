@@ -4,6 +4,7 @@ import AppKit
 struct ThemePickerView: View {
     @Binding var selectedThemeName: String
     var isDarkTarget: Bool? = nil
+    var showAppliedToast: Bool = true
     var onSelected: ((String) -> Void)? = nil
 
     @State private var searchQuery: String = ""
@@ -132,7 +133,9 @@ struct ThemePickerView: View {
         Button {
             selectedThemeName = theme.name
             onSelected?(theme.name)
-            ToastManager.shared.show(String(localized: "Theme applied"), message: theme.name, preset: .done, duration: 2.0)
+            if showAppliedToast {
+                ToastManager.shared.show(String(localized: "Theme applied"), message: theme.name, preset: .done, duration: 2.0)
+            }
         } label: {
             HStack(spacing: 12) {
                 // Background & Foreground badge

@@ -131,20 +131,19 @@ public final class ThemeManager {
             loaded.append(contentsOf: builtin)
         }
 
-        // 2. Custom themes from ~/Library/Application Support/MacSSH/themes
+        // 2. Custom themes from ~/Library/Application Support/MacSSH/themes (override built-ins by name)
+        var byKey: [String: TerminalThemeItem] = [:]
+        for item in loaded {
+            byKey[item.name.lowercased()] = item
+        }
         if let files = try? FileManager.default.contentsOfDirectory(at: customThemesDirectory, includingPropertiesForKeys: nil) {
             for file in files {
-                if file.pathExtension.lowercased() == "itermcolors" {
-                    if let item = try? parseITermColors(from: file) {
-                        loaded.append(item)
-                    }
-                } else if ["ghostty", "conf", "txt"].contains(file.pathExtension.lowercased()) || file.pathExtension.isEmpty {
-                    if let item = try? parseGhosttyTheme(from: file) {
-                        loaded.append(item)
-                    }
+                if let item = try? parseThemeFile(from: file) {
+                    byKey[item.name.lowercased()] = item
                 }
             }
         }
+        loaded = Array(byKey.values)
 
         // Fallback default builtins if json loading failed
         if loaded.isEmpty {
@@ -183,8 +182,10 @@ public final class ThemeManager {
     }
 
     /// Imports a theme file (.itermcolors or Ghostty format) into custom themes directory.
+    /// Validates and parses BEFORE copying so invalid files are never left behind.
     @discardableResult
     public func importTheme(from sourceURL: URL) throws -> TerminalThemeItem {
+        let parsed = try parseThemeFile(from: sourceURL)
         ensureDirectoryExists()
         let filename = sourceURL.lastPathComponent
         let destURL = customThemesDirectory.appendingPathComponent(filename)
@@ -194,11 +195,18 @@ public final class ThemeManager {
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
 
         loadAllThemes()
-        let themeName = sourceURL.deletingPathExtension().lastPathComponent
-        guard let imported = theme(named: themeName) else {
-            throw NSError(domain: "ThemeManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "Failed to parse imported theme."])
+        return theme(named: parsed.name) ?? parsed
+    }
+
+    private func parseThemeFile(from fileURL: URL) throws -> TerminalThemeItem {
+        let ext = fileURL.pathExtension.lowercased()
+        if ext == "itermcolors" {
+            return try parseITermColors(from: fileURL)
         }
-        return imported
+        if ["ghostty", "conf", "txt"].contains(ext) || ext.isEmpty {
+            return try parseGhosttyTheme(from: fileURL)
+        }
+        throw NSError(domain: "ThemeManager", code: 415, userInfo: [NSLocalizedDescriptionKey: "Unsupported theme file format."])
     }
 
     // MARK: - Parsers
@@ -258,10 +266,10 @@ public final class ThemeManager {
 
         func colorHex(for key: String) -> String? {
             guard let dict = plist[key] else { return nil }
-            let r = (dict["Red Component"] as? Double) ?? 0
-            let g = (dict["Green Component"] as? Double) ?? 0
-            let b = (dict["Blue Component"] as? Double) ?? 0
-            return String(format: "%02x%02x%02x", Int(r * 255), Int(g * 255), Int(b * 255))
+            let r = min(max((dict["Red Component"] as? Double) ?? 0, 0.0), 1.0)
+            let g = min(max((dict["Green Component"] as? Double) ?? 0, 0.0), 1.0)
+            let b = min(max((dict["Blue Component"] as? Double) ?? 0, 0.0), 1.0)
+            return String(format: "%02x%02x%02x", Int((r * 255.0).rounded()), Int((g * 255.0).rounded()), Int((b * 255.0).rounded()))
         }
 
         let bg = colorHex(for: "Background Color") ?? "000000"

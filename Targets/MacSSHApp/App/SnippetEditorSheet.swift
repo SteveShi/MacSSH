@@ -4,11 +4,18 @@ import SSH2Kit
 struct SnippetEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var snippet: Snippet
+    private let isNew: Bool
     var onSave: (Snippet) -> Void
+
+    init(snippet: Snippet, onSave: @escaping (Snippet) -> Void) {
+        _snippet = State(initialValue: snippet)
+        self.isNew = snippet.title.isEmpty
+        self.onSave = onSave
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(snippet.title.isEmpty ? String(localized: "New Snippet") : String(localized: "Edit Snippet"))
+            Text(isNew ? String(localized: "New Snippet") : String(localized: "Edit Snippet"))
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 6) {

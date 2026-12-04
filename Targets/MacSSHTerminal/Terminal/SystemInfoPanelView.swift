@@ -49,18 +49,28 @@ struct SystemInfoPanelView: View {
                 Label(String(localized: "Real-time Monitor"), systemImage: "chart.bar.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color(red: 0.2, green: 0.85, blue: 0.4))
-                        .frame(width: 5.5, height: 5.5)
-                    Text(String(localized: "LIVE"))
+                if status == .connected {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color(red: 0.2, green: 0.85, blue: 0.4))
+                            .frame(width: 5.5, height: 5.5)
+                        Text(String(localized: "LIVE"))
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color(red: 0.2, green: 0.85, blue: 0.4))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(red: 0.2, green: 0.85, blue: 0.4).opacity(0.12))
+                    .clipShape(Capsule())
+                } else {
+                    Text(String(localized: "OFFLINE"))
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color(red: 0.2, green: 0.85, blue: 0.4))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12))
+                        .clipShape(Capsule())
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color(red: 0.2, green: 0.85, blue: 0.4).opacity(0.12))
-                .clipShape(Capsule())
             }
 
             Divider()
@@ -95,9 +105,9 @@ struct SystemInfoPanelView: View {
                 let cores = max(1, metrics.cpuCores)
                 let loadPct = Double(metrics.load1Min) / Double(cores)
                 MetricProgressRow(
-                    title: String(localized: "负载"),
+                    title: String(localized: "Load"),
                     valueText: String(format: "%.2f  %.2f  %.2f", metrics.load1Min, metrics.load5Min, metrics.load15Min),
-                    statusText: "\(cores) 核",
+                    statusText: String(localized: "\(cores) cores"),
                     percent: loadPct,
                     statusColor: Color(red: 0.2, green: 0.85, blue: 0.4)
                 )

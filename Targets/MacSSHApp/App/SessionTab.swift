@@ -64,72 +64,99 @@ final class SessionTab: Identifiable {
     // Split terminal support
     var isSplit: Bool = false
     var splitDirection: SplitDirection = .right
-    var splitTerminalModel: TerminalSessionViewModel?
     var splitSurface: GhosttySurfaceView?
+
+    private weak var appSettings: AppSettings?
 
     enum SplitDirection: Sendable {
         case right, left, down, up
     }
 
-    init(connection: SSHConnection) {
+    init(connection: SSHConnection, settings: AppSettings? = nil) {
         self.id = UUID()
         self.connection = connection
+        self.appSettings = settings
+        let resolvedSettings = settings ?? AppSettings()
         let model = TerminalSessionViewModel(connection: connection)
-        model.settings = AppSettings()
+        model.settings = resolvedSettings
+        model.sftpViewModel.settings = resolvedSettings
         self.terminalModel = model
     }
 
+    /// Updates this tab's connection metadata and reloads credentials/config on its view model.
+    func updateConnection(_ updated: SSHConnection) {
+        self.connection = updated
+        self.terminalModel.updateConnection(updated)
+    }
+
+    /// Returns the currently focused terminal surface (split pane if first responder, else primary).
+    var activeSurface: GhosttySurfaceView? {
+        if let splitSurface,
+           let firstResponder = splitSurface.window?.firstResponder as? NSView,
+           firstResponder === splitSurface || firstResponder.isDescendant(of: splitSurface) {
+            return splitSurface
+        }
+        return cachedSurface
+    }
+
     func split(direction: SplitDirection) {
-        let settings = AppSettings()
-        let model = TerminalSessionViewModel(connection: connection)
-        model.appModel = terminalModel.appModel
-        model.settings = settings
-        model.connect()
-        
+        if isSplit {
+            closeSplit()
+        }
+        let settings = appSettings ?? AppSettings()
         let helper = GhosttyTerminalView(tab: self, settings: settings)
         let config = helper.configuration
         let surface = GhosttySurfaceView(config: config)
-        GhosttyTerminalView.applyFontConfig(to: surface, fontName: settings.fontName, fontSize: settings.fontSize)
+        GhosttyTerminalView.applyTerminalConfig(
+            to: surface,
+            fontName: settings.fontName,
+            fontSize: settings.fontSize,
+            theme: settings.theme,
+            vibrancyEnabled: settings.vibrancyEnabled,
+            connectionTheme: connection.themeName,
+            appSettings: settings
+        )
         setupMenuBuilder(for: surface, sshTab: self)
-        configureSurfaceEvents(for: surface)
-        
-        self.splitTerminalModel = model
+        configureSurfaceEvents(for: surface, isSplitSurface: true)
+
         self.splitSurface = surface
         self.splitDirection = direction
         self.isSplit = true
     }
 
     func closeSplit() {
+        let oldSplit = self.splitSurface
         self.isSplit = false
         self.splitSurface = nil
-        self.splitTerminalModel = nil
+        oldSplit?.tearDown()
     }
 
     // MARK: - Shell Integration Events
 
-    func configureSurfaceEvents(for surface: GhosttySurfaceView) {
+    func configureSurfaceEvents(for surface: GhosttySurfaceView, isSplitSurface: Bool = false) {
         surface.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.handleTerminalEvent(event)
+                self.handleTerminalEvent(event, isSplitSurface: isSplitSurface)
             }
         }
     }
 
-    private func handleTerminalEvent(_ event: GhosttyTerminalEvent) {
-        let defaults = UserDefaults.standard
-        let shellIntegrationEnabled = defaults.object(forKey: "shellIntegrationEnabled") as? Bool ?? true
-        let commandCompletionNotification = defaults.object(forKey: "commandCompletionNotification") as? Bool ?? true
+    private func handleTerminalEvent(_ event: GhosttyTerminalEvent, isSplitSurface: Bool) {
+        let shellIntegrationEnabled = appSettings?.shellIntegrationEnabled
+            ?? (UserDefaults.standard.object(forKey: "shellIntegrationEnabled") as? Bool ?? true)
+        let commandCompletionNotification = appSettings?.commandCompletionNotification
+            ?? (UserDefaults.standard.object(forKey: "commandCompletionNotification") as? Bool ?? true)
         switch event {
         case .currentDirectoryChanged(let rawURL):
-            guard shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled, !isSplitSurface else { return }
             let path = Self.extractPath(from: rawURL)
             guard !path.isEmpty else { return }
             self.currentRemotePath = path
             self.terminalModel.sftpViewModel.navigateTo(path: path)
 
         case .titleChanged(let title), .tabTitleChanged(let title):
-            guard shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled, !isSplitSurface else { return }
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 self.customTitle = trimmed
@@ -137,7 +164,7 @@ final class SessionTab: Identifiable {
 
         case .commandFinished(let exitCode, let durationNs):
             self.programStatusStore.clearWorkingOnCommandFinished()
-            guard commandCompletionNotification else { return }
+            guard shellIntegrationEnabled, commandCompletionNotification else { return }
             let durationSeconds = Double(durationNs) / 1_000_000_000.0
             guard durationSeconds >= 5.0 else { return }
             let formattedDuration: String
@@ -155,8 +182,12 @@ final class SessionTab: Identifiable {
             break
 
         case .childExited:
-            self.programStatusStore.reset()
-            self.isProcessExited = true
+            if isSplitSurface {
+                self.closeSplit()
+            } else {
+                self.programStatusStore.reset()
+                self.isProcessExited = true
+            }
 
         case .programStatus(let report):
             if let transition = self.programStatusStore.apply(report) {

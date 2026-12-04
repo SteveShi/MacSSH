@@ -13,8 +13,7 @@ struct LocalTerminalView: View {
             if let selected = selectedTab {
                 LocalTerminalStatusBar(
                     tab: selected,
-                    isDarkMode: settings.isDarkMode,
-                    keepLocalSessionsAlive: settings.keepLocalSessionsAlive
+                    isDarkMode: settings.isDarkMode
                 )
             }
         }
@@ -22,7 +21,7 @@ struct LocalTerminalView: View {
         .navigationTitle("")
         .inspector(isPresented: inspectorBinding) {
             if let selected = selectedTab {
-                InspectorContentView(localTab: selected, appModel: appModel)
+                InspectorContentView(localTab: selected, settings: settings, appModel: appModel)
             }
         }
         .inspectorColumnWidth(min: 280, ideal: 340, max: 600)
@@ -64,7 +63,7 @@ struct LocalTerminalView: View {
     @ViewBuilder
     private var toolbarActionButtons: some View {
         Menu {
-            if let selected = selectedTab {
+            if let selected = selectedTab, selected.isDaemonBacked {
                 Button {
                     appModel.detachLocalTab(selected.id)
                 } label: {
@@ -212,25 +211,17 @@ private struct LocalTerminalSurfaceHost: View {
     let tab: LocalTerminalTab
 
     var body: some View {
+        let primary = SurfaceViewHost(surface: tab.surfaceView)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         if tab.isSplit, let splitSurface = tab.splitSurface {
-            if tab.splitDirection == .down || tab.splitDirection == .up {
-                VSplitView {
-                    SurfaceViewHost(surface: tab.surfaceView)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    SurfaceViewHost(surface: splitSurface)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                HSplitView {
-                    SurfaceViewHost(surface: tab.surfaceView)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    SurfaceViewHost(surface: splitSurface)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            SplitTerminalLayout(direction: tab.splitDirection) {
+                primary
+            } split: {
+                SurfaceViewHost(surface: splitSurface)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            SurfaceViewHost(surface: tab.surfaceView)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            primary
         }
     }
 }
@@ -266,6 +257,7 @@ private struct RenameTabSheet: View {
                     if !trimmed.isEmpty {
                         tab.name = trimmed
                         tab.hasCustomUserTitle = true
+                        appModel.persistTabs()
                     }
                     tab.isRenaming = false
                     dismiss()

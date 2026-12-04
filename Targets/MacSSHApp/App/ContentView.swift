@@ -16,7 +16,7 @@ struct ContentView: View {
     @Bindable var model: AppModel
     @Bindable var settings: AppSettings
     @State private var editorConnection: SSHConnection?
-    @State private var showingDeleteAlert: Bool = false
+    @State private var pendingDeleteConnection: SSHConnection?
     @AppStorage("sidebarTab") private var sidebarTab: SidebarTab = .remote
     @AppStorage("lastSeenWhatsNewVersion") private var lastSeenWhatsNewVersion: String = ""
 
@@ -29,15 +29,48 @@ struct ContentView: View {
         }
         .confirmationDialog(
             String(localized: "Delete Connection"),
-            isPresented: $showingDeleteAlert,
+            isPresented: Binding(
+                get: { pendingDeleteConnection != nil },
+                set: { if !$0 { pendingDeleteConnection = nil } }
+            ),
             titleVisibility: .visible
         ) {
             Button(String(localized: "Delete"), role: .destructive) {
-                model.removeSelectedConnection()
+                if let conn = pendingDeleteConnection {
+                    model.removeConnection(id: conn.id)
+                }
+                pendingDeleteConnection = nil
             }
-            Button(String(localized: "Cancel"), role: .cancel) { }
+            Button(String(localized: "Cancel"), role: .cancel) {
+                pendingDeleteConnection = nil
+            }
         } message: {
-            Text("Are you sure you want to delete the selected connection?", comment: "Delete connection confirmation message")
+            if let conn = pendingDeleteConnection {
+                Text(String(localized: "Are you sure you want to delete \(conn.name)?"))
+            } else {
+                Text("Are you sure you want to delete the selected connection?", comment: "Delete connection confirmation message")
+            }
+        }
+        .confirmationDialog(
+            String(localized: "Connect to External Host"),
+            isPresented: Binding(
+                get: { model.pendingExternalURLConnection != nil },
+                set: { if !$0 { model.pendingExternalURLConnection = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "Connect")) {
+                model.confirmPendingExternalURLConnection()
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {
+                model.pendingExternalURLConnection = nil
+            }
+        } message: {
+            if let conn = model.pendingExternalURLConnection {
+                Text(String(localized: "An external link requested to add and connect to \(conn.username)@\(conn.host):\(conn.port). Do you want to continue?"))
+            } else {
+                Text(String(localized: "An external link requested an SSH connection."))
+            }
         }
         .onChange(of: model.sidebarSelection) { oldValue, newValue in
             triggerInputSourceSwitch()
@@ -73,12 +106,19 @@ struct ContentView: View {
                 if case .connection = model.sidebarSelection {
                     if let first = model.localTabs.first {
                         model.sidebarSelection = .localTab(first.id)
+                    } else {
+                        model.sidebarSelection = nil
                     }
                 }
             case .remote:
                 if case .localTab = model.sidebarSelection {
-                    if let first = model.connections.first {
+                    if let activeRemoteID = model.selectedTab?.connection.id,
+                       model.connections.contains(where: { $0.id == activeRemoteID }) {
+                        model.sidebarSelection = .connection(activeRemoteID)
+                    } else if let first = model.connections.first {
                         model.sidebarSelection = .connection(first.id)
+                    } else {
+                        model.sidebarSelection = nil
                     }
                 }
             }
@@ -91,11 +131,19 @@ struct ContentView: View {
                 }
             }
             if model.sidebarSelection == nil {
-                if let firstLocal = model.localTabs.first {
+                if sidebarTab == .remote, let firstConn = model.connections.first {
+                    model.sidebarSelection = .connection(firstConn.id)
+                } else if let firstLocal = model.localTabs.first {
                     model.sidebarSelection = .localTab(firstLocal.id)
                 } else if let firstConn = model.connections.first {
                     model.sidebarSelection = .connection(firstConn.id)
                 }
+            }
+            // Synchronize sidebarTab with the restored selection on initial launch.
+            if case .localTab = model.sidebarSelection, sidebarTab != .local {
+                sidebarTab = .local
+            } else if case .connection = model.sidebarSelection, sidebarTab != .remote {
+                sidebarTab = .remote
             }
             if lastSeenWhatsNewVersion != "2.4.0" {
                 model.showingWhatsNew = true
@@ -125,8 +173,23 @@ struct ContentView: View {
         pasteboard.setString(text, forType: .string)
     }
 
-    private func hasPassword(for connection: SSHConnection) -> Bool {
-        KeychainStore.loadPassword(account: connection.keychainAccount) != nil
+    /// Copies a secret to the pasteboard marked as concealed & transient (so clipboard
+    /// managers and Universal Clipboard skip it) and auto-clears it after 45 seconds.
+    private func copySecretToPasteboard(_ secret: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(secret, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        pasteboard.writeObjects([item])
+        let expectedChangeCount = pasteboard.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
+            if NSPasteboard.general.changeCount == expectedChangeCount {
+                NSPasteboard.general.clearContents()
+            }
+        }
     }
 
     private func addLocalTab() {
@@ -152,24 +215,25 @@ struct ContentView: View {
                 .background(ThemeColors.sidebarBackground(isDark: settings.isDarkMode))
         } detail: {
             Group {
-                if case .localTab = model.sidebarSelection {
-                    LocalTerminalView(settings: settings, appModel: model)
-                } else if case .connection(let id) = model.sidebarSelection {
-                    if let conn = model.connections.first(where: { $0.id == id }) {
-                        let tab = model.tabForConnection(conn)
-                        TerminalView(tab: tab, settings: settings, appModel: model)
-                    } else {
-                        EmptyStateView()
-                    }
-                } else {
-                    if let firstLocal = model.localTabs.first {
+                if sidebarTab == .local {
+                    if !model.localTabs.isEmpty {
                         LocalTerminalView(settings: settings, appModel: model)
-                    } else if let firstConn = model.connections.first {
-                        let tab = model.tabForConnection(firstConn)
-                        TerminalView(tab: tab, settings: settings, appModel: model)
                     } else {
-                        EmptyStateView()
+                        EmptyLocalTabsView(
+                            model: model,
+                            settings: settings,
+                            onNewTab: { addLocalTab() }
+                        )
                     }
+                } else if case .connection(let id) = model.sidebarSelection,
+                          let conn = model.connections.first(where: { $0.id == id }) {
+                    let tab = model.tabForConnection(conn)
+                    TerminalView(tab: tab, settings: settings, appModel: model)
+                } else if let firstConn = model.connections.first {
+                    let tab = model.tabForConnection(firstConn)
+                    TerminalView(tab: tab, settings: settings, appModel: model)
+                } else {
+                    EmptyStateView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,7 +281,6 @@ struct ContentView: View {
         .sheet(item: $editorConnection) { connection in
             ConnectionEditorView(connection: connection) { updated in
                 model.upsertConnection(updated)
-                model.openConnection(updated)
             }
         }
         .background {
@@ -351,7 +414,6 @@ struct ContentView: View {
                     isSelected: isSelected,
                     canClose: model.localTabs.count > 1,
                     onSelect: {
-                        model.selectedLocalTabID = tab.id
                         model.sidebarSelection = .localTab(tab.id)
                     },
                     onClose: {
@@ -370,7 +432,7 @@ struct ContentView: View {
     @ViewBuilder
     private var connectionsRows: some View {
         if model.filteredConnections.isEmpty {
-            Text(model.searchText.isEmpty ? String(localized: "No Hosts") : String(localized: "没有匹配的主机"))
+            Text(model.searchText.isEmpty ? String(localized: "No Hosts") : String(localized: "No Matching Hosts"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
@@ -378,7 +440,7 @@ struct ContentView: View {
         } else {
             ForEach(model.filteredConnections) { connection in
                 let openTab = model.openTabs.first(where: { $0.connection.id == connection.id })
-                let isConnected = openTab?.terminalModel.status == .connected
+                let isConnected = (openTab?.terminalModel.status == .connected) || (openTab?.isTerminalActive == true)
                 let isSelected = model.sidebarSelection == .connection(connection.id)
                 BerthHostRow(
                     connection: connection,
@@ -390,6 +452,9 @@ struct ContentView: View {
                         if let openTab {
                             model.selectedTabID = openTab.id
                         }
+                    },
+                    onDoubleClick: {
+                        model.openConnection(connection, autoConnect: true)
                     }
                 )
                 .contextMenu {
@@ -455,26 +520,17 @@ struct ContentView: View {
     @ViewBuilder
     private func connectionContextMenu(for connection: SSHConnection) -> some View {
         let existingTab = model.openTabs.first(where: { $0.connection.id == connection.id })
-        let isConnected = existingTab?.terminalModel.status == .connected
+        let isConnected = (existingTab?.terminalModel.status == .connected) || (existingTab?.isTerminalActive == true)
 
         if !isConnected {
             Button {
-                model.openConnection(connection)
-                if let tab = model.openTabs.first(where: { $0.connection.id == connection.id }) {
-                    model.selectedTabID = tab.id
-                    model.sidebarSelection = .connection(connection.id)
-                    tab.terminalModel.appModel = model
-                    tab.terminalModel.connect()
-                    model.requestReconnect(connectionID: connection.id)
-                }
+                model.openConnection(connection, autoConnect: true)
             } label: {
                 Label(String(localized: "Connect"), systemImage: "play.fill")
             }
-        } else {
+        } else if let tab = existingTab {
             Button {
-                existingTab?.terminalModel.disconnect()
-                existingTab?.cachedSurface = nil
-                existingTab?.closeSplit()
+                model.requestDisconnectTab(tab, settings: settings)
             } label: {
                 Label(String(localized: "Disconnect"), systemImage: "stop.fill")
             }
@@ -509,19 +565,20 @@ struct ContentView: View {
         }
 
         Button {
-            if let password = KeychainStore.loadPassword(account: connection.keychainAccount) {
-                copyToPasteboard(password)
+            if let password = KeychainStore.loadPassword(account: connection.keychainAccount), !password.isEmpty {
+                copySecretToPasteboard(password)
+                ToastManager.shared.show(String(localized: "Password copied (clears in 45s)"), preset: .info, duration: 2.5)
+            } else {
+                ToastManager.shared.show(String(localized: "No saved password for this host"), preset: .warning, duration: 2.0)
             }
         } label: {
             Label(String(localized: "Copy Password"), systemImage: "key")
         }
-        .disabled(!hasPassword(for: connection))
 
         Divider()
 
         Button(role: .destructive) {
-            model.sidebarSelection = .connection(connection.id)
-            showingDeleteAlert = true
+            pendingDeleteConnection = connection
         } label: {
             Label(String(localized: "Delete"), systemImage: "trash")
         }
@@ -536,6 +593,7 @@ private struct BerthHostRow: View {
     var isConnected: Bool = false
     var programStatusStore: TerminalProgramStatusStore? = nil
     var onSelect: () -> Void
+    var onDoubleClick: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -585,7 +643,11 @@ private struct BerthHostRow: View {
         .contentShape(Capsule())
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
-        .onTapGesture { onSelect() }
+        .onTapGesture(count: 2) {
+            onSelect()
+            onDoubleClick?()
+        }
+        .onTapGesture(count: 1) { onSelect() }
     }
 }
 
@@ -661,6 +723,59 @@ private struct EmptyStateView: View {
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct EmptyLocalTabsView: View {
+    @Bindable var model: AppModel
+    @Bindable var settings: AppSettings
+    var onNewTab: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "terminal")
+                .font(.system(size: 36))
+                .foregroundStyle(.tertiary)
+            Text(String(localized: "No Active Local Terminals"))
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            Button(String(localized: "New Local Terminal")) {
+                onNewTab()
+            }
+            .buttonStyle(.borderedProminent)
+
+            if !model.detachedDaemonSessions.isEmpty {
+                VStack(spacing: 8) {
+                    Text(String(localized: "Detached Background Sessions"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(model.detachedDaemonSessions) { session in
+                        HStack(spacing: 10) {
+                            Image(systemName: "bolt.fill")
+                                .foregroundStyle(.green)
+                                .font(.caption)
+                            Text(session.attributes["title"] ?? session.title)
+                                .font(.subheadline)
+                            Spacer()
+                            Button(String(localized: "Reattach")) {
+                                model.reattachDaemonSession(session, settings: settings)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: 340)
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            await model.refreshDaemonSessions()
+        }
     }
 }
 

@@ -10,7 +10,7 @@ struct EncryptionHelper {
     private static let saltLength = 16
 
     /// PBKDF2-HMAC-SHA256 with a per-message random salt (v2).
-    private static func deriveKeyPBKDF2(password: String, salt: Data) -> SymmetricKey {
+    private static func deriveKeyPBKDF2(password: String, salt: Data) throws -> SymmetricKey {
         let passwordData = Data(password.utf8)
         var derivedKey = Data(repeating: 0, count: 32)
         let status = derivedKey.withUnsafeMutableBytes { derivedPtr -> Int32 in
@@ -31,7 +31,7 @@ struct EncryptionHelper {
             }
         }
         guard status == kCCSuccess else {
-            fatalError("PBKDF2 key derivation failed (status \(status))")
+            throw NSError(domain: "MacSSH", code: Int(status), userInfo: [NSLocalizedDescriptionKey: String(localized: "Key derivation failed (status \(status))")])
         }
         return SymmetricKey(data: derivedKey)
     }
@@ -56,7 +56,7 @@ struct EncryptionHelper {
         guard rc == errSecSuccess else {
             throw NSError(domain: "MacSSH", code: -2, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to generate random salt")])
         }
-        let key = deriveKeyPBKDF2(password: password, salt: salt)
+        let key = try deriveKeyPBKDF2(password: password, salt: salt)
         let sealedBox = try AES.GCM.seal(Data(text.utf8), using: key)
         guard let combined = sealedBox.combined else {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Encryption failed")])
@@ -64,6 +64,18 @@ struct EncryptionHelper {
         var payload = salt
         payload.append(combined)
         return v2Prefix + payload.base64EncodedString()
+    }
+
+    static func encryptAsync(text: String, password: String) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try encrypt(text: text, password: password)
+        }.value
+    }
+
+    static func decryptAsync(encryptedText: String, password: String) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try decrypt(encryptedText: encryptedText, password: password)
+        }.value
     }
 
     static func decrypt(encryptedText: String, password: String) throws -> String {
@@ -74,7 +86,7 @@ struct EncryptionHelper {
             }
             let salt = payload.prefix(saltLength)
             let combined = payload.dropFirst(saltLength)
-            let key = deriveKeyPBKDF2(password: password, salt: salt)
+            let key = try deriveKeyPBKDF2(password: password, salt: salt)
             let sealedBox = try AES.GCM.SealedBox(combined: combined)
             let decryptedData = try AES.GCM.open(sealedBox, using: key)
             guard let decryptedString = String(data: decryptedData, encoding: .utf8) else {
@@ -117,7 +129,25 @@ struct GistFile: Codable {
     let content: String?
 }
 
+private let ephemeralSyncSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+    config.urlCache = nil
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.timeoutIntervalForRequest = 30
+    config.timeoutIntervalForResource = 60
+    return URLSession(configuration: config)
+}()
+
 enum GistSyncService {
+    static func isValidGistID(_ gistId: String) -> Bool {
+        guard !gistId.isEmpty, gistId.count <= 128 else { return false }
+        return gistId.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-"
+        }
+    }
+
     static func upload(token: String, gistId: String?, connections: [SSHConnection], password: String? = nil) async throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
@@ -127,13 +157,16 @@ enum GistSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert connections data to string")])
         }
         if let password, !password.isEmpty {
-            contentString = try EncryptionHelper.encrypt(text: contentString, password: password)
+            contentString = try await EncryptionHelper.encryptAsync(text: contentString, password: password)
         }
 
         let urlString: String
         let method: String
-        if let id = gistId, !id.isEmpty {
-            urlString = "https://api.github.com/gists/\(id)"
+        if let rawId = gistId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawId.isEmpty {
+            guard isValidGistID(rawId) else {
+                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Gist ID format")])
+            }
+            urlString = "https://api.github.com/gists/\(rawId)"
             method = "PATCH"
         } else {
             urlString = "https://api.github.com/gists"
@@ -159,13 +192,13 @@ enum GistSyncService {
             ]
         ]
         
-        if gistId == nil || gistId!.isEmpty {
+        if gistId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
             bodyJSON["public"] = false
         }
 
         request.httpBody = try JSONSerialization.data(withJSONObject: bodyJSON, options: [])
 
-        let (resData, response) = try await URLSession.shared.data(for: request)
+        let (resData, response) = try await ephemeralSyncSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
             let responseString = String(data: resData, encoding: .utf8) ?? "No detail"
@@ -178,10 +211,11 @@ enum GistSyncService {
     }
 
     static func download(token: String, gistId: String) async throws -> Data {
-        guard !gistId.isEmpty else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Gist ID is empty")])
+        let trimmed = gistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidGistID(trimmed) else {
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Gist ID format")])
         }
-        guard let url = URL(string: "https://api.github.com/gists/\(gistId)") else {
+        guard let url = URL(string: "https://api.github.com/gists/\(trimmed)") else {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Gist URL")])
         }
 
@@ -191,15 +225,33 @@ enum GistSyncService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
 
-        let (resData, response) = try await URLSession.shared.data(for: request)
+        let (resData, response) = try await ephemeralSyncSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw NSError(domain: "MacSSH", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "GitHub Gist API error (status \(statusCode))"])
         }
 
         let gistResponse = try JSONDecoder().decode(GistSyncResponse.self, from: resData)
-        guard let file = gistResponse.files["connections.json"],
-              let content = file.content,
+        guard let file = gistResponse.files["connections.json"] else {
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "connections.json file not found in Gist")])
+        }
+
+        if file.truncated == true, let rawURLString = file.raw_url, let rawURL = URL(string: rawURLString),
+           rawURL.scheme?.lowercased() == "https",
+           let host = rawURL.host?.lowercased(),
+           (host == "gist.githubusercontent.com" || host == "raw.githubusercontent.com") {
+            var rawReq = URLRequest(url: rawURL)
+            rawReq.httpMethod = "GET"
+            rawReq.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
+            let (rawData, rawResp) = try await ephemeralSyncSession.data(for: rawReq)
+            guard let rawHTTP = rawResp as? HTTPURLResponse, (200...299).contains(rawHTTP.statusCode) else {
+                let code = (rawResp as? HTTPURLResponse)?.statusCode ?? -1
+                throw NSError(domain: "MacSSH", code: code, userInfo: [NSLocalizedDescriptionKey: "GitHub Gist raw download failed (status \(code))"])
+            }
+            return rawData
+        }
+
+        guard let content = file.content,
               let contentData = content.data(using: .utf8) else {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "connections.json file not found in Gist")])
         }
@@ -218,7 +270,7 @@ enum DropboxSyncService {
             guard let contentString = String(data: data, encoding: .utf8) else {
                 throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert connections data to string")])
             }
-            let encryptedString = try EncryptionHelper.encrypt(text: contentString, password: password)
+            let encryptedString = try await EncryptionHelper.encryptAsync(text: contentString, password: password)
             guard let encryptedData = encryptedString.data(using: .utf8) else {
                 throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert encrypted data to Data")])
             }
@@ -248,7 +300,7 @@ enum DropboxSyncService {
         request.setValue(apiArgString, forHTTPHeaderField: "Dropbox-API-Arg")
         request.httpBody = uploadData
 
-        let (resData, response) = try await URLSession.shared.data(for: request)
+        let (resData, response) = try await ephemeralSyncSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
             let responseString = String(data: resData, encoding: .utf8) ?? "No detail"
@@ -274,7 +326,7 @@ enum DropboxSyncService {
         }
         request.setValue(apiArgString, forHTTPHeaderField: "Dropbox-API-Arg")
 
-        let (resData, response) = try await URLSession.shared.data(for: request)
+        let (resData, response) = try await ephemeralSyncSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
             let responseString = String(data: resData, encoding: .utf8) ?? "No detail"

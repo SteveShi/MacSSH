@@ -7,12 +7,20 @@ import MactermKit
 @MainActor
 final class LocalTerminalTab: Identifiable {
     let id: UUID
+    /// Whether this tab's shell process is backed by `macsshd` (decided at tab creation).
+    let isDaemonBacked: Bool
+    private weak var appSettings: AppSettings?
+    @ObservationIgnored private var titleSyncTask: Task<Void, Never>?
+
     var name: String {
         didSet {
-            guard name != oldValue else { return }
+            guard name != oldValue, isDaemonBacked else { return }
             let sessionKey = id.uuidString
             let updatedTitle = name
-            Task {
+            titleSyncTask?.cancel()
+            titleSyncTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
                 await DaemonClient.shared.setAttributes(
                     target: sessionKey,
                     attributes: ["title": updatedTitle]
@@ -38,8 +46,19 @@ final class LocalTerminalTab: Identifiable {
     var isSplit: Bool = false
     var splitDirection: SessionTab.SplitDirection = .right
     var splitSurface: GhosttySurfaceView?
+    var isSplitDaemonBacked: Bool = false
 
     var splitSessionKey: String { "\(id.uuidString)-split" }
+
+    /// Returns the currently focused terminal surface (split pane if first responder, else primary).
+    var activeSurface: GhosttySurfaceView {
+        if let splitSurface,
+           let firstResponder = splitSurface.window?.firstResponder as? NSView,
+           firstResponder === splitSurface || firstResponder.isDescendant(of: splitSurface) {
+            return splitSurface
+        }
+        return surfaceView
+    }
 
     static func makeSurfaceConfig(
         sessionKey: String,
@@ -47,66 +66,92 @@ final class LocalTerminalTab: Identifiable {
         workingDirectory: String?,
         fallbackCommand: String? = nil,
         settings: AppSettings
-    ) -> GhosttySurfaceConfiguration {
+    ) -> (config: GhosttySurfaceConfiguration, isDaemonBacked: Bool) {
         var config = GhosttySurfaceConfiguration()
         config.fontSize = Float(settings.fontSize)
         config.environmentVariables = LocalShellEnvironment.make()
         let resolvedCwd = workingDirectory ?? NSHomeDirectory()
         config.workingDirectory = resolvedCwd
-        if settings.keepLocalSessionsAlive {
-            config.command = DaemonClient.bridgeCommand(
-                sessionKey: sessionKey,
-                title: title,
-                workingDirectory: resolvedCwd
-            ) ?? fallbackCommand
+        if settings.keepLocalSessionsAlive,
+           let bridge = DaemonClient.bridgeCommand(
+               sessionKey: sessionKey,
+               title: title,
+               workingDirectory: resolvedCwd
+           ) {
+            config.command = bridge
+            return (config, true)
         } else {
             config.command = fallbackCommand
+            return (config, false)
         }
-        return config
     }
 
-    init(number: Int, surfaceView: GhosttySurfaceView) {
-        self.id = UUID()
-        self.name = "Terminal \(number)"
-        self.surfaceView = surfaceView
-        let settings = AppSettings()
-        GhosttyTerminalView.applyFontConfig(to: surfaceView, fontName: settings.fontName, fontSize: settings.fontSize)
-        setupMenuBuilder(for: surfaceView, localTab: self)
-        configureSurfaceEvents(for: surfaceView)
-    }
-
-    init(id: UUID, name: String, surfaceView: GhosttySurfaceView) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        surfaceView: GhosttySurfaceView,
+        isDaemonBacked: Bool = false,
+        settings: AppSettings? = nil
+    ) {
         self.id = id
         self.name = name
         self.surfaceView = surfaceView
-        let settings = AppSettings()
-        GhosttyTerminalView.applyFontConfig(to: surfaceView, fontName: settings.fontName, fontSize: settings.fontSize)
+        self.isDaemonBacked = isDaemonBacked
+        self.appSettings = settings
+        let resolvedSettings = settings ?? AppSettings()
+        GhosttyTerminalView.applyTerminalConfig(
+            to: surfaceView,
+            fontName: resolvedSettings.fontName,
+            fontSize: resolvedSettings.fontSize,
+            theme: resolvedSettings.theme,
+            vibrancyEnabled: resolvedSettings.vibrancyEnabled,
+            appSettings: resolvedSettings
+        )
         setupMenuBuilder(for: surfaceView, localTab: self)
-        configureSurfaceEvents(for: surfaceView)
+        configureSurfaceEvents(for: surfaceView, isSplitSurface: false)
+    }
+
+    convenience init(number: Int, surfaceView: GhosttySurfaceView, isDaemonBacked: Bool = false, settings: AppSettings? = nil) {
+        self.init(id: UUID(), name: "Terminal \(number)", surfaceView: surfaceView, isDaemonBacked: isDaemonBacked, settings: settings)
     }
 
     func split(direction: SessionTab.SplitDirection) {
-        let settings = AppSettings()
-        let config = Self.makeSurfaceConfig(
+        if isSplit {
+            closeSplit(killDaemonSession: isSplitDaemonBacked)
+        }
+        let settings = appSettings ?? AppSettings()
+        let built = Self.makeSurfaceConfig(
             sessionKey: splitSessionKey,
             title: "\(name) (Split)",
             workingDirectory: currentDirectoryPath,
             settings: settings
         )
 
-        let surface = GhosttySurfaceView(config: config)
-        GhosttyTerminalView.applyFontConfig(to: surface, fontName: settings.fontName, fontSize: settings.fontSize)
+        let surface = GhosttySurfaceView(config: built.config)
+        GhosttyTerminalView.applyTerminalConfig(
+            to: surface,
+            fontName: settings.fontName,
+            fontSize: settings.fontSize,
+            theme: settings.theme,
+            vibrancyEnabled: settings.vibrancyEnabled,
+            appSettings: settings
+        )
         setupMenuBuilder(for: surface, localTab: self)
-        configureSurfaceEvents(for: surface)
+        configureSurfaceEvents(for: surface, isSplitSurface: true)
         self.splitSurface = surface
+        self.isSplitDaemonBacked = built.isDaemonBacked
         self.splitDirection = direction
         self.isSplit = true
     }
 
     func closeSplit(killDaemonSession: Bool = true) {
+        let shouldKill = killDaemonSession && isSplitDaemonBacked
+        let oldSplit = self.splitSurface
         self.isSplit = false
+        self.isSplitDaemonBacked = false
         self.splitSurface = nil
-        if killDaemonSession {
+        oldSplit?.tearDown()
+        if shouldKill {
             let targetKey = splitSessionKey
             Task {
                 await DaemonClient.shared.closeSession(target: targetKey)
@@ -116,28 +161,29 @@ final class LocalTerminalTab: Identifiable {
 
     // MARK: - Shell Integration Events
 
-    func configureSurfaceEvents(for surface: GhosttySurfaceView) {
+    func configureSurfaceEvents(for surface: GhosttySurfaceView, isSplitSurface: Bool = false) {
         surface.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.handleTerminalEvent(event)
+                self.handleTerminalEvent(event, isSplitSurface: isSplitSurface)
             }
         }
     }
 
-    private func handleTerminalEvent(_ event: GhosttyTerminalEvent) {
-        let defaults = UserDefaults.standard
-        let shellIntegrationEnabled = defaults.object(forKey: "shellIntegrationEnabled") as? Bool ?? true
-        let commandCompletionNotification = defaults.object(forKey: "commandCompletionNotification") as? Bool ?? true
+    private func handleTerminalEvent(_ event: GhosttyTerminalEvent, isSplitSurface: Bool) {
+        let shellIntegrationEnabled = appSettings?.shellIntegrationEnabled
+            ?? (UserDefaults.standard.object(forKey: "shellIntegrationEnabled") as? Bool ?? true)
+        let commandCompletionNotification = appSettings?.commandCompletionNotification
+            ?? (UserDefaults.standard.object(forKey: "commandCompletionNotification") as? Bool ?? true)
         switch event {
         case .currentDirectoryChanged(let rawURL):
-            guard shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled, !isSplitSurface else { return }
             let path = SessionTab.extractPath(from: rawURL)
             guard !path.isEmpty else { return }
             self.currentDirectoryPath = path
 
         case .titleChanged(let title), .tabTitleChanged(let title):
-            guard shellIntegrationEnabled else { return }
+            guard shellIntegrationEnabled, !isSplitSurface else { return }
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && !self.isRenaming && !self.hasCustomUserTitle {
                 self.name = trimmed
@@ -145,16 +191,7 @@ final class LocalTerminalTab: Identifiable {
 
         case .commandFinished(let exitCode, let durationNs):
             self.programStatusStore.clearWorkingOnCommandFinished()
-            // If the terminal has been cleared (e.g. user ran 'clear'), purge persisted history immediately
-            if let text = surfaceView.readFullText(maxLines: 10) {
-                let cleaned = AppModel.sanitizeHistoryText(text)
-                let lines = cleaned.components(separatedBy: "\n").filter { !AppModel.stripANSI($0).trimmingCharacters(in: .whitespaces).isEmpty }
-                if lines.count <= 3 {
-                    SessionHistoryStore.shared.remove(tabID: self.id)
-                }
-            }
-
-            guard commandCompletionNotification else { return }
+            guard shellIntegrationEnabled, commandCompletionNotification else { return }
             let durationSeconds = Double(durationNs) / 1_000_000_000.0
             guard durationSeconds >= 5.0 else { return }
             let formattedDuration: String
@@ -172,7 +209,11 @@ final class LocalTerminalTab: Identifiable {
             break
 
         case .childExited:
-            self.programStatusStore.reset()
+            if isSplitSurface {
+                self.closeSplit(killDaemonSession: false)
+            } else {
+                self.programStatusStore.reset()
+            }
 
         case .programStatus(let report):
             if let transition = self.programStatusStore.apply(report) {

@@ -76,10 +76,11 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                  body: String(localized: "Process has exited"))
         case .bell:
             guard settings.notifyTerminalBell else { return }
+            if settings.notifyOnlyWhenInactive && NSApp.isActive { return }
             NSSound.beep()
             send(title: String(localized: "Terminal Bell"), body: "")
         case .commandFinished(let exitCode, let durationNs):
-            guard settings.commandCompletionNotification else { return }
+            guard settings.shellIntegrationEnabled, settings.commandCompletionNotification else { return }
             let durationSeconds = Double(durationNs) / 1_000_000_000.0
             guard durationSeconds >= 5.0 else { return }
             let formattedDuration: String

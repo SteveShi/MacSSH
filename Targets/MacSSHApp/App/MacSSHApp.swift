@@ -4,18 +4,19 @@ import MactermKit
 @main
 struct MacSSHApp: App {
     @StateObject private var updater = Updater()
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @State private var settings: AppSettings
 
     init() {
-        // Ensure Ghostty is initialized on the main thread immediately
+        // Ensure Ghostty is initialized on the main thread BEFORE any surfaces are created
         _ = GhosttyRuntime.shared
-        // Purge any plaintext password / expect files leaked by a prior crash.
+        // Purge any plaintext password / expect / restore files leaked by a prior crash.
         GhosttyTerminalView.cleanupStaleAuthFiles()
-        // Apply the persisted appearance app-wide before any window is created.
+        // Apply the persisted appearance app-wide before any window or surface is created.
         let initialSettings = AppSettings()
         AppearanceController.shared.apply(initialSettings.theme)
         _settings = State(initialValue: initialSettings)
+        _model = State(initialValue: AppModel(settings: initialSettings))
     }
 
     var body: some Scene {
@@ -50,8 +51,10 @@ struct MacSSHApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.saveLocalSessionsHistory(settings: settings, force: true)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-                    model.saveLocalSessionsHistory(settings: settings)
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
+                    if let window = notification.object as? NSWindow, window === NSApp.mainWindow {
+                        model.saveLocalSessionsHistory(settings: settings)
+                    }
                 }
         }
         .defaultSize(
@@ -74,12 +77,10 @@ struct MacSSHApp: App {
 
             CommandMenu(String(localized: "Session")) {
                 Button(String(localized: "Reconnect")) {
-                    if let connectionID = model.selectedTab?.connection.id {
-                        model.requestReconnect(connectionID: connectionID)
-                    }
+                    model.reconnectActiveRemoteSession()
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(model.selectedTab == nil)
+                .disabled(model.sidebarSelection?.isLocalTerminal == true || model.activeRemoteConnection == nil)
 
                 Button(String(localized: "Detach Tab to Background")) {
                     if let id = model.selectedLocalTabID {
@@ -87,7 +88,11 @@ struct MacSSHApp: App {
                     }
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
-                .disabled(model.sidebarSelection?.isLocalTerminal != true || model.selectedLocalTabID == nil)
+                .disabled(
+                    model.sidebarSelection?.isLocalTerminal != true ||
+                    model.selectedLocalTabID == nil ||
+                    model.activeLocalTab?.isDaemonBacked != true
+                )
 
                 Button(String(localized: "Clear Terminal")) {
                     model.clearCurrentTerminal()
@@ -95,19 +100,20 @@ struct MacSSHApp: App {
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(model.sidebarSelection?.isLocalTerminal == true
                           ? model.selectedLocalTabID == nil
-                          : model.selectedTabID == nil)
+                          : model.activeRemoteTab == nil)
 
                 Button(String(localized: "Close Tab")) {
-                    if let id = model.selectedLocalTabID {
+                    if model.sidebarSelection?.isLocalTerminal == true,
+                       let id = model.selectedLocalTabID {
                         model.removeLocalTab(id)
-                    } else if let tabID = model.selectedTabID {
-                        model.requestCloseTab(tabID, settings: settings)
+                    } else if let tab = model.activeRemoteTab {
+                        model.requestCloseTab(tab.id, settings: settings)
                     }
                 }
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(model.sidebarSelection?.isLocalTerminal == true
                           ? model.localTabs.count <= 1
-                          : model.selectedTabID == nil)
+                          : model.activeRemoteTab == nil)
             }
             
             CommandMenu(String(localized: "Tab")) {

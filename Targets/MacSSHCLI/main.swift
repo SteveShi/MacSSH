@@ -298,6 +298,9 @@ private enum MacSSHCLI {
                 if let eqIndex = pair.firstIndex(of: "=") {
                     let k = String(pair[..<eqIndex])
                     let v = String(pair[pair.index(after: eqIndex)...])
+                    guard !k.isEmpty else {
+                        throw CLIError.invalidUsage("Invalid '--attr' format '\(pair)'; key cannot be empty.")
+                    }
                     attributes[k] = v
                 } else {
                     throw CLIError.invalidUsage("Invalid '--attr' format '\(pair)'; expected key=value.")
@@ -438,8 +441,8 @@ private enum MacSSHCLI {
         }
 
         let parsed = try parseSSHTarget(spec)
-        let finalUser = explicitUser ?? parsed.user
         let finalPort = explicitPort ?? parsed.port
+        let finalUser = explicitUser ?? parsed.user ?? lookupSavedSSHUsername(host: parsed.host, port: finalPort)
 
         var components = URLComponents()
         components.scheme = "macssh"
@@ -522,7 +525,12 @@ private enum MacSSHCLI {
                 if let eqIndex = pair.firstIndex(of: "=") {
                     let k = String(pair[..<eqIndex])
                     let v = String(pair[pair.index(after: eqIndex)...])
+                    guard !k.isEmpty else {
+                        throw CLIError.invalidUsage("Invalid '--attr' format '\(pair)'; key cannot be empty.")
+                    }
                     attributes[k] = v
+                } else {
+                    throw CLIError.invalidUsage("Invalid '--attr' format '\(pair)'; expected key=value.")
                 }
                 index += 2
             case "--help", "-h":
@@ -545,6 +553,40 @@ private enum MacSSHCLI {
     }
 
     // MARK: - Formatting & Parsing Helpers
+
+    private struct SavedSSHProfile: Decodable {
+        let host: String
+        let port: Int
+        let username: String
+    }
+
+    /// Looks up a saved connection's username by `host` and optional `port` so `macssh ssh <host>`
+    /// reuses existing credentials instead of falling back to a fabricated default username.
+    private static func lookupSavedSSHUsername(host: String, port: UInt16?) -> String? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let url = appSupport.appendingPathComponent("MacSSH/connections.json")
+        guard let data = try? Data(contentsOf: url),
+              let profiles = try? JSONDecoder().decode([SavedSSHProfile].self, from: data) else {
+            return nil
+        }
+        let targetHost = host.lowercased()
+        let matches = profiles.filter { profile in
+            guard profile.host.lowercased() == targetHost else { return false }
+            if let port {
+                return profile.port == Int(port)
+            }
+            return true
+        }
+        if let portMatch = matches.first(where: { $0.port == Int(port ?? 22) }) {
+            return portMatch.username.isEmpty ? nil : portMatch.username
+        }
+        if matches.count == 1 {
+            return matches[0].username.isEmpty ? nil : matches[0].username
+        }
+        return nil
+    }
 
     private static func parseSSHTarget(_ spec: String) throws -> (user: String?, host: String, port: UInt16?) {
         var user: String?

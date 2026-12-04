@@ -6,10 +6,52 @@ public final class ScreenRenderer {
     private static let spacer: Character = "\u{0}"
     private static let scrollbackLineLimit = 20000
 
+    private struct ScrollbackRing {
+        let capacity: Int
+        private var buffer: [[Character]] = []
+        private var head: Int = 0
+        private(set) var count: Int = 0
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+        }
+
+        /// Appends a row in O(1) time. Returns `true` if the oldest row was evicted.
+        mutating func append(_ row: [Character]) -> Bool {
+            if buffer.count < capacity {
+                buffer.append(row)
+                count = buffer.count
+                return false
+            }
+            buffer[head] = row
+            head = (head + 1) % capacity
+            count = capacity
+            return true
+        }
+
+        mutating func removeAll() {
+            buffer.removeAll(keepingCapacity: false)
+            head = 0
+            count = 0
+        }
+
+        func orderedRows() -> [[Character]] {
+            guard count > 0 else { return [] }
+            if count < capacity || head == 0 {
+                return Array(buffer[0..<count])
+            }
+            var result: [[Character]] = []
+            result.reserveCapacity(count)
+            result.append(contentsOf: buffer[head..<capacity])
+            result.append(contentsOf: buffer[0..<head])
+            return result
+        }
+    }
+
     private let columns: Int
     private let rows: Int
     private var screen: [[Character]]
-    private var scrollback: [[Character]] = []
+    private var scrollback = ScrollbackRing(capacity: ScreenRenderer.scrollbackLineLimit)
     private var cursorRow = 0
     private var cursorColumn = 0
     private var savedCursor = (row: 0, column: 0)
@@ -33,6 +75,7 @@ public final class ScreenRenderer {
     }
 
     private var state: State = .ground
+    private var inOSC = false
     private var controlSequence: [UInt8] = []
     private var oscBuffer: [UInt8] = []
     private var pendingScalar: [UInt8] = []
@@ -55,8 +98,8 @@ public final class ScreenRenderer {
     public func render(includeScrollback: Bool = false, lastCommandOnly: Bool = false) -> String {
         let allRows: [[Character]]
         if lastCommandOnly, let start = outputStartRow {
-            let combined = scrollback + screen
-            let startIdx = max(0, start - scrolledOffRows)
+            let combined = scrollback.orderedRows() + screen
+            let startIdx = min(combined.count, max(0, start - scrolledOffRows))
             let endIdx: Int
             if let prompt = promptStartRow, prompt >= start {
                 endIdx = min(combined.count, max(startIdx, prompt - scrolledOffRows))
@@ -65,7 +108,7 @@ public final class ScreenRenderer {
             }
             allRows = Array(combined[startIdx..<endIdx])
         } else if includeScrollback {
-            allRows = scrollback + screen
+            allRows = scrollback.orderedRows() + screen
         } else {
             allRows = screen
         }
@@ -81,6 +124,40 @@ public final class ScreenRenderer {
             lines.removeLast()
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Truncates `text` to fit within `maxByteCount` UTF-8 bytes by dropping oldest lines first.
+    public static func truncateUTF8Lines(_ text: String, maxByteCount: Int) -> String {
+        guard maxByteCount > 0 else { return "" }
+        let utf8Count = text.utf8.count
+        guard utf8Count > maxByteCount else { return text }
+
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var kept: [Substring] = []
+        var totalBytes = 0
+
+        for line in lines.reversed() {
+            let lineBytes = line.utf8.count
+            let separatorBytes = kept.isEmpty ? 0 : 1
+            if totalBytes + lineBytes + separatorBytes > maxByteCount {
+                if kept.isEmpty {
+                    // Single line itself exceeds the limit; keep its trailing UTF-8 slice safely.
+                    let utf8 = line.utf8
+                    let skip = lineBytes - maxByteCount
+                    var idx = utf8.index(utf8.startIndex, offsetBy: skip)
+                    // Align to a valid Unicode scalar boundary.
+                    while idx < utf8.endIndex && (utf8[idx] & 0xC0) == 0x80 {
+                        idx = utf8.index(after: idx)
+                    }
+                    return String(line[idx...])
+                }
+                break
+            }
+            kept.append(line)
+            totalBytes += lineBytes + separatorBytes
+        }
+
+        return kept.reversed().joined(separator: "\n")
     }
 
     private func consume(_ byte: UInt8) {
@@ -105,19 +182,28 @@ public final class ScreenRenderer {
         case .osc:
             if byte == 0x07 {
                 finishOSC()
+                inOSC = false
                 state = .ground
             } else if oscBuffer.count < 64 {
                 oscBuffer.append(byte)
             }
         case .ignoredString:
             if byte == 0x07 {
+                inOSC = false
                 state = .ground
             }
         case .stringEscape:
             if byte == 0x5C { // '\'
-                finishOSC()
+                if inOSC {
+                    finishOSC()
+                } else {
+                    oscBuffer.removeAll(keepingCapacity: true)
+                }
+                inOSC = false
                 state = .ground
             } else {
+                inOSC = false
+                oscBuffer.removeAll(keepingCapacity: true)
                 state = .escape
                 consumeEscape(byte)
             }
@@ -246,13 +332,12 @@ public final class ScreenRenderer {
     }
 
     private func scrollUp(count: Int) {
-        guard count > 0 else { return }
-        for _ in 0..<count {
+        guard count > 0, scrollTop >= 0, scrollTop <= scrollBottom, scrollBottom < rows else { return }
+        let clampedCount = min(count, max(1, scrollBottom - scrollTop + 1))
+        for _ in 0..<clampedCount {
             let removed = screen.remove(at: scrollTop)
             if scrollTop == 0 && savedAlt == nil {
-                scrollback.append(removed)
-                if scrollback.count > Self.scrollbackLineLimit {
-                    scrollback.removeFirst()
+                if scrollback.append(removed) {
                     scrolledOffRows += 1
                 }
             }
@@ -261,8 +346,9 @@ public final class ScreenRenderer {
     }
 
     private func scrollDown(count: Int) {
-        guard count > 0 else { return }
-        for _ in 0..<count {
+        guard count > 0, scrollTop >= 0, scrollTop <= scrollBottom, scrollBottom < rows else { return }
+        let clampedCount = min(count, max(1, scrollBottom - scrollTop + 1))
+        for _ in 0..<clampedCount {
             screen.remove(at: scrollBottom)
             screen.insert(Array(repeating: " ", count: columns), at: scrollTop)
         }
@@ -275,8 +361,10 @@ public final class ScreenRenderer {
             state = .csi
         case 0x5D: // ']' -> OSC
             oscBuffer.removeAll(keepingCapacity: true)
+            inOSC = true
             state = .osc
         case 0x50, 0x58, 0x5E, 0x5F: // DCS, SOS, PM, APC
+            inOSC = false
             state = .ignoredString
         case 0x28, 0x29, 0x2A, 0x2B: // '(' ')' '*' '+'
             state = .charset
@@ -470,7 +558,10 @@ public final class ScreenRenderer {
         case 2, 3:
             screen = Array(repeating: Array(repeating: " ", count: columns), count: rows)
             if mode == 3 {
+                scrolledOffRows += scrollback.count
                 scrollback.removeAll()
+                outputStartRow = nil
+                promptStartRow = nil
             }
         default:
             break
@@ -498,12 +589,22 @@ public final class ScreenRenderer {
         guard let scalar = character.unicodeScalars.first else { return 0 }
         let v = scalar.value
         if v < 0x20 || (v >= 0x7F && v < 0xA0) { return 0 }
-        if (0x0300...0x036F).contains(v) || (0x1AB0...0x1AFF).contains(v) ||
-           (0x1DC0...0x1DFF).contains(v) || (0x20D0...0x20FF).contains(v) ||
-           (0xFE20...0xFE2F).contains(v) {
+
+        // Combining marks, variation selectors (U+FE00..FE0F, U+E0100..E01EF),
+        // ZWJ/ZWNJ/ZWSP/format controls (U+200B..200F, U+2060..206F, U+FEFF, U+00AD).
+        let category = scalar.properties.generalCategory
+        if category == .nonspacingMark || category == .enclosingMark || category == .format {
             return 0
         }
-        if (0x1100...0x115F).contains(v) ||
+        if (0x0300...0x036F).contains(v) || (0x1AB0...0x1AFF).contains(v) ||
+           (0x1DC0...0x1DFF).contains(v) || (0x20D0...0x20FF).contains(v) ||
+           (0xFE00...0xFE0F).contains(v) || (0xFE20...0xFE2F).contains(v) ||
+           (0xE0100...0xE01EF).contains(v) {
+            return 0
+        }
+
+        if scalar.properties.isEmojiPresentation ||
+           (0x1100...0x115F).contains(v) ||
            (0x2E80...0xA4CF).contains(v) ||
            (0xAC00...0xD7A3).contains(v) ||
            (0xF900...0xFAFF).contains(v) ||
@@ -511,7 +612,7 @@ public final class ScreenRenderer {
            (0xFE30...0xFE6F).contains(v) ||
            (0xFF00...0xFF60).contains(v) ||
            (0xFFE0...0xFFE6).contains(v) ||
-           (0x1F300...0x1F9FF).contains(v) ||
+           (0x1F300...0x1FAFF).contains(v) ||
            (0x20000...0x3FFFD).contains(v) {
             return 2
         }

@@ -29,9 +29,9 @@ public final class SessionHistoryStore {
     private func ensureDirectoryExists() {
         if !fileManager.fileExists(atPath: historyDir.path) {
             try? fileManager.createDirectory(at: historyDir, withIntermediateDirectories: true)
-            // Scrollback may contain sensitive output — restrict to the owner.
-            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: historyDir.path)
         }
+        // Always enforce owner-only permissions on scrollback history directory.
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: historyDir.path)
     }
 
     private func textFileURL(for tabID: UUID) -> URL {
@@ -55,13 +55,11 @@ public final class SessionHistoryStore {
         let metaURL = metaFileURL(for: tabID)
 
         do {
-            try text.write(to: textURL, atomically: true, encoding: .utf8)
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: textURL.path)
+            try ConnectionsStore.writeSecureAtomically(Data(text.utf8), to: textURL, directoryPermissions: 0o700)
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let metaData = try encoder.encode(metadata)
-            try metaData.write(to: metaURL, options: .atomic)
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metaURL.path)
+            try ConnectionsStore.writeSecureAtomically(metaData, to: metaURL, directoryPermissions: 0o700)
         } catch {
             NSLog("[SessionHistoryStore] Failed to save history for tab \(tabID): \(error)")
         }
@@ -98,7 +96,6 @@ public final class SessionHistoryStore {
 
     /// Cleans up orphaned history files not associated with any active tab ID.
     public func prune(activeTabIDs: Set<UUID>) {
-        guard !activeTabIDs.isEmpty else { return }
         guard let contents = try? fileManager.contentsOfDirectory(at: historyDir, includingPropertiesForKeys: nil) else {
             return
         }

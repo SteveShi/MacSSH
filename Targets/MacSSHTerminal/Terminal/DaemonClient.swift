@@ -19,11 +19,25 @@ public enum CLISymlinkError: LocalizedError, Sendable {
 public final class DaemonClient {
     public static let shared = DaemonClient()
 
+    private nonisolated let ioQueue = DispatchQueue(
+        label: "com.steveshi.macssh.daemon-client",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
     private init() {}
+
+    private nonisolated func runBlocking<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
 
     /// Pings `macsshd` without autostarting it. Returns `(pid, activeSessionCount)` if running.
     public func ping() async -> (pid: Int32, activeSessionCount: Int)? {
-        await Task.detached(priority: .utility) {
+        await runBlocking {
             guard let response = try? UnixSocketWire.sendOneShotRequest(.ping, autostart: false) else {
                 return nil
             }
@@ -31,12 +45,12 @@ public final class DaemonClient {
                 return (pid, count)
             }
             return nil
-        }.value
+        }
     }
 
     /// Lists all active sessions in `macsshd`.
     public func listSessions(autostart: Bool = false) async -> [DaemonSessionSummary] {
-        await Task.detached(priority: .utility) {
+        await runBlocking {
             guard let response = try? UnixSocketWire.sendOneShotRequest(.listSessions, autostart: autostart) else {
                 return []
             }
@@ -44,31 +58,37 @@ public final class DaemonClient {
                 return sessions
             }
             return []
-        }.value
+        }
     }
 
     /// Terminates and removes a session in `macsshd`.
     public func closeSession(target: String) async {
-        await Task.detached(priority: .utility) {
-            _ = try? UnixSocketWire.sendOneShotRequest(.closeSession(target: target), autostart: false)
-        }.value
+        await runBlocking {
+            _ = try? UnixSocketWire.sendOneShotRequest(
+                .closeSession(target: target, exactMatchOnly: true),
+                autostart: false
+            )
+        }
     }
 
     /// Detaches any attached client from a session in `macsshd` while keeping the shell alive.
     public func detachSession(target: String) async {
-        await Task.detached(priority: .utility) {
-            _ = try? UnixSocketWire.sendOneShotRequest(.detachSession(target: target), autostart: false)
-        }.value
+        await runBlocking {
+            _ = try? UnixSocketWire.sendOneShotRequest(
+                .detachSession(target: target, exactMatchOnly: true),
+                autostart: false
+            )
+        }
     }
 
     /// Updates custom key-value attributes on a session in `macsshd`.
     public func setAttributes(target: String, attributes: [String: String]) async {
-        await Task.detached(priority: .utility) {
+        await runBlocking {
             _ = try? UnixSocketWire.sendOneShotRequest(
-                .setAttributes(target: target, attributes: attributes),
+                .setAttributes(target: target, attributes: attributes, exactMatchOnly: true),
                 autostart: false
             )
-        }.value
+        }
     }
 
     /// Builds the `macssh-cli bridge` command string for `GhosttySurfaceConfiguration.command`.
@@ -101,20 +121,21 @@ public final class DaemonClient {
     // MARK: - CLI Symlink Management
 
     /// Returns the currently installed symlink path (`/usr/local/bin/macssh` or `~/.local/bin/macssh`)
-    /// if it points to the bundled `macssh-cli` executable.
+    /// if it resolves directly to the bundled `macssh-cli` executable.
     nonisolated public func installedCLISymlinkPath() -> String? {
         let fm = FileManager.default
         let candidates = [
             "/usr/local/bin/macssh",
             (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/macssh")
         ]
-        let expectedTarget = DaemonPaths.resolveExecutable(named: "macssh-cli")
+        guard let expectedTarget = DaemonPaths.resolveExecutable(named: "macssh-cli") else {
+            return nil
+        }
+        let resolvedExpected = URL(fileURLWithPath: expectedTarget).resolvingSymlinksInPath().path
         for path in candidates {
-            if let dest = try? fm.destinationOfSymbolicLink(atPath: path) {
-                if let expectedTarget, dest == expectedTarget {
-                    return path
-                }
-                if fm.isExecutableFile(atPath: path) {
+            if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+                let resolvedLink = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                if resolvedLink == resolvedExpected && fm.isExecutableFile(atPath: resolvedLink) {
                     return path
                 }
             }

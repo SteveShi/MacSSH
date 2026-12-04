@@ -104,7 +104,7 @@ public final class TerminalProgramStatusStore {
         records[sanitizedId] = resolvedReport
 
         if previousState != resolvedReport.state &&
-            (resolvedReport.state == .blocked || resolvedReport.state == .error || resolvedReport.state == .done) {
+            (resolvedReport.state == .blocked || resolvedReport.state == .error) {
             let now = Date()
             guard now.timeIntervalSince(lastNotificationTime) >= Self.notificationCooldown else {
                 return nil

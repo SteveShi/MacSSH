@@ -100,23 +100,20 @@ final class SessionRegistry: @unchecked Sendable {
         }
     }
 
-    func shutdownIfIdle() -> Bool {
-        if sessions.isEmpty && activeClientCount <= 1 {
-            return true
-        }
-        return false
-    }
-
     // MARK: - Target Resolution
 
     /// Resolves target lookups by:
     /// 1. `shortID` (e.g. `"1"`, `"2"`)
     /// 2. Exact `sessionKey`
-    /// 3. Unique `sessionKey` prefix
+    /// 3. Unique `sessionKey` prefix (disabled for exact-only lookups and full UUID strings to prevent `-split` hijacking)
     /// 4. Case-insensitive `title`
-    func resolveSession(target: String) -> PTYSession? {
+    func resolveSession(target: String, exactMatchOnly: Bool = false) -> PTYSession? {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+
+        if exactMatchOnly {
+            return sessions[trimmed]
+        }
 
         // 1. Exact match by shortID
         if let id = UInt64(trimmed), let session = sessions.values.first(where: { $0.shortID == id }) {
@@ -128,10 +125,12 @@ final class SessionRegistry: @unchecked Sendable {
             return session
         }
 
-        // 3. Unique prefix match on sessionKey
-        let prefixMatches = sessions.values.filter { $0.sessionKey.hasPrefix(trimmed) }
-        if prefixMatches.count == 1 {
-            return prefixMatches[0]
+        // 3. Unique prefix match on sessionKey (never hijack `<UUID>-split` from a full UUID)
+        if UUID(uuidString: trimmed) == nil {
+            let prefixMatches = sessions.values.filter { $0.sessionKey.hasPrefix(trimmed) }
+            if prefixMatches.count == 1 {
+                return prefixMatches[0]
+            }
         }
 
         // 4. Case-insensitive title match
@@ -160,15 +159,13 @@ final class SessionRegistry: @unchecked Sendable {
         attachStream: Bool,
         clientBridge: (any SessionClientBridge)?
     ) throws -> (summary: DaemonSessionSummary, replayData: Data, session: PTYSession) {
-        // 1. Check if matching session already exists
-        if let key = sessionKey, !key.isEmpty, let existing = resolveSession(target: key) {
+        // 1. Check if matching session already exists by EXACT key only (never fuzzy prefix match).
+        if let key = sessionKey, !key.isEmpty, let existing = sessions[key] {
             if columns > 0 && rows > 0 {
                 existing.resize(columns: columns, rows: rows)
             }
             if let attributes {
-                for (k, v) in attributes {
-                    existing.attributes[k] = v
-                }
+                Self.mergeBoundedAttributes(attributes, into: &existing.attributes)
             }
             if let title, !title.isEmpty {
                 existing.title = title
@@ -203,6 +200,11 @@ final class SessionRegistry: @unchecked Sendable {
             resolvedTitle = "Terminal"
         }
 
+        var boundedAttributes: [String: String] = [:]
+        if let attributes {
+            Self.mergeBoundedAttributes(attributes, into: &boundedAttributes)
+        }
+
         let session = try PTYSession(
             shortID: shortID,
             sessionKey: resolvedKey,
@@ -213,7 +215,7 @@ final class SessionRegistry: @unchecked Sendable {
             environment: environment,
             columns: columns,
             rows: rows,
-            attributes: attributes,
+            attributes: boundedAttributes,
             queue: queue
         )
 
@@ -242,15 +244,12 @@ final class SessionRegistry: @unchecked Sendable {
             .map { $0.makeSummary(isAttached: isSessionAttached($0.sessionKey)) }
     }
 
-    func capture(target: String, full: Bool, lastCommandOnly: Bool) throws -> (summary: DaemonSessionSummary, text: String) {
+    func captureSnapshot(target: String) throws -> (summary: DaemonSessionSummary, replayData: Data, columns: UInt16, rows: UInt16) {
         guard let session = resolveSession(target: target) else {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
-        let renderer = ScreenRenderer(columns: session.columns, rows: session.rows)
-        renderer.feed(session.replayBuffer)
-        let text = renderer.render(includeScrollback: full, lastCommandOnly: lastCommandOnly)
         let summary = session.makeSummary(isAttached: isSessionAttached(session.sessionKey))
-        return (summary, text)
+        return (summary, session.replayBuffer, session.columns, session.rows)
     }
 
     func sendInput(target: String, data: Data) throws {
@@ -265,8 +264,8 @@ final class SessionRegistry: @unchecked Sendable {
         }
     }
 
-    func closeSession(target: String) throws {
-        guard let session = resolveSession(target: target) else {
+    func closeSession(target: String, exactMatchOnly: Bool = false) throws {
+        guard let session = resolveSession(target: target, exactMatchOnly: exactMatchOnly) else {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
         session.terminate()
@@ -275,8 +274,8 @@ final class SessionRegistry: @unchecked Sendable {
         }
     }
 
-    func detachSession(target: String) throws {
-        guard let session = resolveSession(target: target) else {
+    func detachSession(target: String, exactMatchOnly: Bool = false) throws {
+        guard let session = resolveSession(target: target, exactMatchOnly: exactMatchOnly) else {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
         if let bridges = attachedClients.removeValue(forKey: session.sessionKey) {
@@ -284,15 +283,35 @@ final class SessionRegistry: @unchecked Sendable {
                 bridge.detachBridge()
             }
         }
+        updateReadFlowControl(for: session.sessionKey)
     }
 
-    func setAttributes(target: String, attributes: [String: String]) throws {
-        guard let session = resolveSession(target: target) else {
+    func setAttributes(target: String, attributes: [String: String], exactMatchOnly: Bool = false) throws {
+        guard let session = resolveSession(target: target, exactMatchOnly: exactMatchOnly) else {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
-        for (k, v) in attributes {
-            session.attributes[k] = v
+        Self.mergeBoundedAttributes(attributes, into: &session.attributes)
+    }
+
+    private static func mergeBoundedAttributes(_ incoming: [String: String], into target: inout [String: String]) {
+        for (rawKey, rawValue) in incoming {
+            let key = truncateUTF8(rawKey, maxBytes: DaemonProtocol.maxAttributeKeyByteCount)
+            guard !key.isEmpty else { continue }
+            if target[key] == nil && target.count >= DaemonProtocol.maxAttributeCount {
+                continue
+            }
+            target[key] = truncateUTF8(rawValue, maxBytes: DaemonProtocol.maxAttributeValueByteCount)
         }
+    }
+
+    private static func truncateUTF8(_ string: String, maxBytes: Int) -> String {
+        guard string.utf8.count > maxBytes else { return string }
+        let utf8 = string.utf8
+        var end = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        while end > utf8.startIndex && (utf8[end] & 0xC0) == 0x80 {
+            end = utf8.index(before: end)
+        }
+        return String(string[..<end])
     }
 
     func writeInput(to sessionKey: String, data: Data) {
@@ -334,7 +353,14 @@ final class SessionRegistry: @unchecked Sendable {
 
     func updateReadFlowControl(for sessionKey: String) {
         guard let session = sessions[sessionKey] else { return }
-        let shouldPause = attachedClients[sessionKey]?.values.contains(where: { $0.isOutputBackpressured }) ?? false
+        let shouldPause: Bool
+        if let bridges = attachedClients[sessionKey], !bridges.isEmpty {
+            // Only pause PTY reading when ALL attached clients are backpressured so one slow/wedged
+            // client never freezes healthy clients or the child process.
+            shouldPause = bridges.values.allSatisfy { $0.isOutputBackpressured }
+        } else {
+            shouldPause = false
+        }
         if shouldPause {
             session.suspendReading()
         } else {

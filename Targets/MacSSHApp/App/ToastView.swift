@@ -7,6 +7,8 @@ struct ToastOverlayView: View {
     var body: some View {
         if let toast = toastManager.currentToast {
             toastCapsule(toast)
+                .id(toast.id)
+                .onDisappear { isHovered = false }
                 .transition(.asymmetric(
                     insertion: .move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.95)),
                     removal: .move(edge: .top).combined(with: .opacity)

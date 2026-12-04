@@ -5,15 +5,13 @@ struct ConnectionEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SSHConnection
     @State private var password: String = ""
+    @State private var didLoadPassword: Bool = false
     @State private var showingThemePicker: Bool = false
     let onSave: (SSHConnection) -> Void
 
     init(connection: SSHConnection?, onSave: @escaping (SSHConnection) -> Void) {
         let base = connection ?? SSHConnection(name: "", host: "", port: 22, username: "")
         _draft = State(initialValue: base)
-        if let conn = connection {
-             _password = State(initialValue: KeychainStore.loadPassword(account: conn.keychainAccount) ?? "")
-        }
         self.onSave = onSave
     }
 
@@ -139,11 +137,20 @@ struct ConnectionEditorView: View {
                 }
             }
             .formStyle(.grouped)
+            .onAppear {
+                if !didLoadPassword {
+                    didLoadPassword = true
+                    password = KeychainStore.loadPassword(account: draft.keychainAccount) ?? ""
+                }
+            }
             .sheet(isPresented: $showingThemePicker) {
-                ThemePickerView(selectedThemeName: Binding(
-                    get: { draft.themeName ?? "" },
-                    set: { draft.themeName = $0 }
-                ))
+                ThemePickerView(
+                    selectedThemeName: Binding(
+                        get: { draft.themeName ?? "" },
+                        set: { draft.themeName = $0 }
+                    ),
+                    showAppliedToast: false
+                )
             }
             .navigationTitle(String(localized: "Connection Settings"))
             .toolbar {
@@ -152,6 +159,9 @@ struct ConnectionEditorView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "Save")) {
+                        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        draft.host = draft.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                        draft.username = draft.username.trimmingCharacters(in: .whitespacesAndNewlines)
                         if draft.usePublicKey {
                             KeychainStore.deletePassword(account: draft.keychainAccount)
                         } else if password.isEmpty {
@@ -165,7 +175,12 @@ struct ConnectionEditorView: View {
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(draft.name.isEmpty || draft.host.isEmpty || draft.username.isEmpty)
+                    .disabled(
+                        draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        !AppModel.isValidHost(draft.host.trimmingCharacters(in: .whitespacesAndNewlines)) ||
+                        !AppModel.isValidUsername(draft.username.trimmingCharacters(in: .whitespacesAndNewlines)) ||
+                        !(1...65535).contains(draft.port)
+                    )
                 }
             }
         }

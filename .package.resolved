@@ -6,17 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/MactermKit.git",
       "state" : {
-        "revision" : "86afc1749b8f5fb3d545ac71926e55d6352707b2",
-        "version" : "1.0.35"
-      }
-    },
-    {
-      "identity" : "msdisplaylink",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Lakr233/MSDisplayLink.git",
-      "state" : {
-        "revision" : "ac406dbb7dd329e256a555f929cd9cb94d809c7b",
-        "version" : "2.2.1"
+        "revision" : "f25cd87d7b861b187937a4fab88e012d35874905",
+        "version" : "1.0.36"
       }
     },
     {
@@ -33,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/SSH2Kit.git",
       "state" : {
-        "revision" : "5faab459a3860bcf74e770cae46017cbddd91d1a",
-        "version" : "1.3.32"
+        "revision" : "fc70dcff16af5da960b22463c474fa0bd7626081",
+        "version" : "1.3.33"
       }
     }
   ],
