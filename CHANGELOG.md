@@ -1,3 +1,19 @@
+## [2.4.7] - 2026-12-06
+
+### Fixed
+- **SSH Agent Auth Fallback (`SSH auth failed (-19)`)**: Passed `allowAgentFallback: true` across all `SSHSession` connect and host-key-acceptance calls so passphrase-encrypted SSH keys loaded in `ssh-agent` authenticate SFTP and System Monitor without failing with `LIBSSH2_ERROR_PUBLICKEY_UNVERIFIED (-19)`.
+- **Interactive Ghostty PTY Fallback After Host-Key Verification**: Fixed a v2.4.6 regression in `TerminalView` where `.connecting`/`.failed` gating blocked mounting `GhosttyTerminalView` after host-key-verified `.authFailed`, restoring interactive password/passphrase/2FA login; reset `hostKeyVerifiedToken` on disconnect/reconnect and cleared exited tab state on sidebar double-click reconnect.
+- **Port Display & Appearance Consistency**: Removed locale thousands-grouping commas from SSH port numbers (`28,222` → `28222`) in `TerminalView`, the external `macssh://` confirmation dialog, and `ConnectionEditorView`; removed `.preferredColorScheme` override from `ThemePickerView` to keep `AppearanceController` as the single source of truth for system-follow appearance.
+
+---
+
+### Chinese
+### 修复
+- **SSH Agent 认证回退（`SSH auth failed (-19)`）**：在全部 `SSHSession` 连接与 Host Key 确认路径传入 `allowAgentFallback: true`，使已加载至 `ssh-agent` 的加密私钥可完成 SFTP 与系统监控认证，消除 `LIBSSH2_ERROR_PUBLICKEY_UNVERIFIED (-19)` 报错。
+- **Host Key 校验后交互式 Ghostty 终端挂载**：修复 v2.4.6 中 `TerminalView` 将 `.connecting`/`.failed` 纳入拦截条件导致 `case .authFailed` 无法挂载 `GhosttyTerminalView` 的回归，恢复交互式口令/密码/2FA 登录；在断开与重连路径重置 `hostKeyVerifiedToken` 与已退出标签状态。
+- **端口号显示与外观一致性**：消除 `TerminalView`、外部 `macssh://` 确认弹窗与 `ConnectionEditorView` 中端口号的千分位逗号（`28,222` → `28222`）；移除 `ThemePickerView` 中的 `.preferredColorScheme` 覆写，保持 `AppearanceController` 为跟随系统外观的单一事实源。
+
+---
 ## [2.4.6] - 2026-12-05
 
 ### Security

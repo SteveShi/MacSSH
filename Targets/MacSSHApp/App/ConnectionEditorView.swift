@@ -43,7 +43,7 @@ struct ConnectionEditorView: View {
                         Image(systemName: "number")
                             .foregroundStyle(.blue)
                             .frame(width: 20)
-                        TextField(String(localized: "Port"), value: $draft.port, format: .number)
+                        TextField(String(localized: "Port"), value: $draft.port, format: .number.grouping(.never))
                             .frame(width: 80)
                     }
                 } header: {

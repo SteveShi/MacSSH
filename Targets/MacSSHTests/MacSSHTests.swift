@@ -262,4 +262,42 @@ struct MacSSHTests {
         #expect(history.first?.timestamp == Date(timeIntervalSince1970: 14))
         #expect(history.last?.timestamp == Date(timeIntervalSince1970: 5))
     }
+
+    @Test("TerminalView mounts interactive PTY after host-key-verified auth failure and formats port without grouping")
+    @MainActor
+    func testTerminalPromptGatingAndPortFormatting() {
+        let authErr = "SSH auth failed (-19)"
+
+        // Must stay on prompt before host key verification or on non-auth/exited states
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .idle, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+        ) == true)
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .connecting, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+        ) == true)
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .failed("Connection refused"), lastErrorMessage: "Connection refused", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+        ) == true)
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: false, isProcessExited: true, isHostKeyVerified: true
+        ) == true)
+
+        // Must mount Ghostty PTY when host key passed verification even if libssh2 auth failed (-19)
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
+        ) == false)
+        // Must mount when connected or already active
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .connected, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
+        ) == false)
+        #expect(TerminalView.shouldShowUnconnectedPrompt(
+            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: true, isProcessExited: false, isHostKeyVerified: false
+        ) == false)
+
+        // Port must never contain locale grouping separator (e.g. 28,222)
+        let conn = SSHConnection(name: "Bandwagon", host: "104.224.158.187", port: 28222, username: "root")
+        let endpoint = TerminalView.formattedEndpoint(for: conn)
+        #expect(endpoint == "root@104.224.158.187:28222")
+        #expect(!endpoint.contains(","))
+    }
 }

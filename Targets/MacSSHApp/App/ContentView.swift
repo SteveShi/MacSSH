@@ -67,7 +67,7 @@ struct ContentView: View {
             }
         } message: {
             if let conn = model.pendingExternalURLConnection {
-                Text(String(localized: "An external link requested to add and connect to \(conn.username)@\(conn.host):\(conn.port). Do you want to continue?"))
+                Text(String(localized: "An external link requested to add and connect to \(conn.username)@\(conn.host):\(String(conn.port)). Do you want to continue?"))
             } else {
                 Text(String(localized: "An external link requested an SSH connection."))
             }

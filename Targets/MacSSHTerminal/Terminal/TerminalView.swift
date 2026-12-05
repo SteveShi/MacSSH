@@ -17,11 +17,17 @@ struct TerminalView: View {
         @Bindable var tab = self.tab
 
         VStack(spacing: 0) {
-            if !tab.isTerminalActive && (model.status == .idle || model.status == .connecting || model.status == .failed(model.lastErrorMessage)) {
+            if Self.shouldShowUnconnectedPrompt(
+                status: model.status,
+                lastErrorMessage: model.lastErrorMessage,
+                isTerminalActive: tab.isTerminalActive,
+                isProcessExited: tab.isProcessExited,
+                isHostKeyVerified: model.hostKeyVerifiedToken != nil
+            ) {
                 unconnectedPromptView
             } else {
                 let mainTerminal = GhosttyTerminalView(tab: tab, settings: settings)
-                    .id("ghostty-\(tab.id)-\(appModel.reconnectRequests[tab.connection.id]?.uuidString ?? "")")
+                    .id("ghostty-\(tab.id)-\(model.hostKeyVerifiedToken?.uuidString ?? "")-\(appModel.reconnectRequests[tab.connection.id]?.uuidString ?? "")")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 
                 if tab.isSplit, let splitSurface = tab.splitSurface {
@@ -69,7 +75,12 @@ struct TerminalView: View {
         }
         .onChange(of: model.hostKeyVerifiedToken) { _, newToken in
             guard newToken != nil else { return }
-            appModel.requestReconnect(connectionID: tab.connection.id)
+            if !tab.isTerminalActive {
+                tab.cachedSurface?.tearDown()
+                tab.cachedSurface = nil
+                tab.isProcessExited = false
+                tab.connectedAt = Date()
+            }
         }
         .navigationTitle("")
         .inspector(isPresented: $tab.showInspector) {
@@ -108,6 +119,32 @@ struct TerminalView: View {
 
     // MARK: - Unconnected Prompt View
 
+    static func shouldShowUnconnectedPrompt(
+        status: TerminalSessionViewModel.Status,
+        lastErrorMessage: String,
+        isTerminalActive: Bool,
+        isProcessExited: Bool,
+        isHostKeyVerified: Bool
+    ) -> Bool {
+        if isTerminalActive {
+            return false
+        }
+        switch status {
+        case .connected:
+            return false
+        case .failed:
+            // Host key verification passed; mount Ghostty interactive SSH PTY
+            // unless the child ssh process has already exited.
+            return !(isHostKeyVerified && !isProcessExited)
+        case .idle, .connecting:
+            return true
+        }
+    }
+
+    static func formattedEndpoint(for connection: SSHConnection) -> String {
+        "\(connection.username)@\(connection.host):\(connection.port)"
+    }
+
     @ViewBuilder
     private var unconnectedPromptView: some View {
         VStack(spacing: 20) {
@@ -122,7 +159,7 @@ struct TerminalView: View {
                     .font(.title2.bold())
                     .foregroundStyle(.primary)
 
-                Text("\(tab.connection.username)@\(tab.connection.host):\(tab.connection.port)")
+                Text(verbatim: Self.formattedEndpoint(for: tab.connection))
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(.secondary)
             }

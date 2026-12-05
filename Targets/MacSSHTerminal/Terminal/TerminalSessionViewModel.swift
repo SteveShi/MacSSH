@@ -195,6 +195,7 @@ final class TerminalSessionViewModel {
 
     func cancelHostKeyPrompt() {
         hostKeyPrompt = nil
+        hostKeyVerifiedToken = nil
         disconnect()
     }
 
@@ -210,6 +211,7 @@ final class TerminalSessionViewModel {
         reloadCredentialsFromConnection()
         connectTaskHolder.cancel()
         session.cancelActiveOperation()
+        hostKeyVerifiedToken = nil
         status = .connecting
 
         let auth = makeAuth()
@@ -222,7 +224,8 @@ final class TerminalSessionViewModel {
                     port: self.connection.port,
                     username: self.connection.username,
                     auth: auth,
-                    openShell: false
+                    openShell: false,
+                    allowAgentFallback: true
                 )
                 if Task.isCancelled { return }
                 self.onConnectedSuccessfully(auth: auth, persistPassword: true)
@@ -242,7 +245,8 @@ final class TerminalSessionViewModel {
                                 port: self.connection.port,
                                 username: self.connection.username,
                                 auth: fallbackAuth,
-                                openShell: false
+                                openShell: false,
+                                allowAgentFallback: true
                             )
                             if Task.isCancelled { return }
                             self.onConnectedSuccessfully(auth: fallbackAuth, persistPassword: false)
@@ -311,6 +315,7 @@ final class TerminalSessionViewModel {
             shouldReplace = false
         }
         connectTaskHolder.cancel()
+        hostKeyVerifiedToken = nil
         status = .connecting
         let auth = makeAuth()
         connectTaskHolder.task = Task { [weak self] in
@@ -319,7 +324,8 @@ final class TerminalSessionViewModel {
                 _ = try await self.session.acceptHostKeyAndConnect(
                     replace: shouldReplace,
                     auth: auth,
-                    openShell: false
+                    openShell: false,
+                    allowAgentFallback: true
                 )
                 if Task.isCancelled { return }
                 self.onConnectedSuccessfully(auth: auth, persistPassword: true)
@@ -333,7 +339,8 @@ final class TerminalSessionViewModel {
                             port: self.connection.port,
                             username: self.connection.username,
                             auth: fallbackAuth,
-                            openShell: false
+                            openShell: false,
+                            allowAgentFallback: true
                         )
                         if Task.isCancelled { return }
                         self.onConnectedSuccessfully(auth: fallbackAuth, persistPassword: false)
@@ -367,6 +374,7 @@ final class TerminalSessionViewModel {
             await session.disconnect()
         }
         status = .idle
+        hostKeyVerifiedToken = nil
         connectedAt = nil
         lastCpuTicks = nil
         lastNetBytes = nil

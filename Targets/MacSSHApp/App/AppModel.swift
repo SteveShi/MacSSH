@@ -286,6 +286,12 @@ final class AppModel {
         persistTabs()
 
         if autoConnect {
+            if !tab.isTerminalActive {
+                tab.cachedSurface?.tearDown()
+                tab.cachedSurface = nil
+                tab.isProcessExited = false
+                tab.connectedAt = Date()
+            }
             tab.terminalModel.appModel = self
             tab.terminalModel.connect()
         }
