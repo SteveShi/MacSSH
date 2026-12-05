@@ -167,4 +167,99 @@ struct MacSSHTests {
         renderer.feed(Data("\u{1B}[999999999S\u{1B}[999999999Tdone".utf8))
         #expect(renderer.render().contains("done"))
     }
+
+    @Test("WindowFrameStore restores valid frames, enforces minimums, clamps off-screen frames, and purges legacy keys")
+    func testWindowFrameStoreInvariants() {
+        let suiteName = "com.steveshi.macssh.tests.windowframe.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default size when unset
+        let unsetSize = WindowFrameStore.initialDefaultSize(from: defaults)
+        #expect(unsetSize.width == WindowFrameStore.defaultWindowWidth)
+        #expect(unsetSize.height == WindowFrameStore.defaultWindowHeight)
+
+        // Undersized frame falls back to default size
+        defaults.set(NSStringFromRect(NSRect(x: 100, y: 100, width: 400, height: 300)), forKey: WindowFrameStore.frameKey)
+        let smallSize = WindowFrameStore.initialDefaultSize(from: defaults)
+        #expect(smallSize.width == WindowFrameStore.defaultWindowWidth)
+        #expect(smallSize.height == WindowFrameStore.defaultWindowHeight)
+
+        // Valid frame is preserved
+        let validRect = NSRect(x: 120, y: 140, width: 1440, height: 900)
+        defaults.set(NSStringFromRect(validRect), forKey: WindowFrameStore.frameKey)
+        let restoredSize = WindowFrameStore.initialDefaultSize(from: defaults)
+        #expect(restoredSize.width == 1440)
+        #expect(restoredSize.height == 900)
+
+        // Multi-screen & disconnected external display clamping
+        let primary = (
+            frame: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1728, height: 1040)
+        )
+        let offscreen = NSRect(x: 3200, y: 200, width: 1200, height: 800)
+        let clamped = WindowFrameStore.clampFrame(offscreen, toScreenFrames: [primary], fallbackVisibleFrame: primary.visibleFrame)
+        #expect(clamped.origin.x >= primary.visibleFrame.minX)
+        #expect(clamped.maxX <= primary.visibleFrame.maxX)
+        #expect(clamped.width == 1200)
+        #expect(clamped.height == 800)
+
+        // Purge legacy ASLR SwiftUI keys while preserving stable key
+        defaults.set("100 100 850 560 0 0 1728 1117 ", forKey: "NSWindow Frame SwiftUI.WindowGroup<unknown>-1")
+        defaults.set("keep", forKey: "unrelatedKey")
+        WindowFrameStore.purgeLegacySwiftUIWindowFrameKeys(in: defaults)
+        #expect(defaults.object(forKey: "NSWindow Frame SwiftUI.WindowGroup<unknown>-1") == nil)
+        #expect(defaults.string(forKey: WindowFrameStore.frameKey) == NSStringFromRect(validRect))
+        #expect(defaults.string(forKey: "unrelatedKey") == "keep")
+    }
+
+    @Test("WindowFramePersistenceGate blocks launch writes and freezes on close or terminate")
+    func testWindowFramePersistenceGateLifecycle() {
+        var gate = WindowFramePersistenceGate()
+        let saved = NSRect(x: 100, y: 100, width: 1400, height: 880)
+
+        // Snapshot before observers: writes MUST be locked while restoring
+        gate.beginRestoration(savedFrame: saved)
+        #expect(gate.isRestoringFrame == true)
+        #expect(gate.targetRestoredFrame == saved)
+        #expect(gate.canPersist == false)
+
+        // Completing restoration unlocks writes
+        gate.completeInitialRestoration()
+        #expect(gate.isRestoringFrame == false)
+        #expect(gate.canPersist == true)
+
+        // Programmatic frame application suppresses re-entrant persistence
+        gate.isApplyingProgrammaticFrame = true
+        #expect(gate.canPersist == false)
+        gate.isApplyingProgrammaticFrame = false
+        #expect(gate.canPersist == true)
+
+        // Close/terminate allows one final persist then freezes permanently
+        #expect(gate.freezeForCloseOrTerminate() == true)
+        #expect(gate.canPersist == false)
+        #expect(gate.freezeForCloseOrTerminate() == false)
+
+        // User interaction unlocks restoration early
+        var interactiveGate = WindowFramePersistenceGate()
+        interactiveGate.beginRestoration(savedFrame: saved)
+        interactiveGate.unlockForUserInteraction()
+        #expect(interactiveGate.isRestoringFrame == false)
+        #expect(interactiveGate.canPersist == true)
+    }
+
+    @Test("SSHConnection uses UUID as keychainAccount and caps history at 10 newest-first entries")
+    func testSSHConnectionKeychainAndHistoryCap() {
+        var conn = SSHConnection(name: "Prod", host: "10.0.0.1", port: 22, username: "ops")
+        #expect(conn.keychainAccount == conn.id.uuidString)
+
+        for i in 0..<15 {
+            conn.appendHistory(isSuccess: i % 2 == 0, timestamp: Date(timeIntervalSince1970: Double(i)))
+        }
+        let history = conn.history ?? []
+        #expect(history.count == SSHConnection.maxHistoryEntries)
+        #expect(history.count == 10)
+        #expect(history.first?.timestamp == Date(timeIntervalSince1970: 14))
+        #expect(history.last?.timestamp == Date(timeIntervalSince1970: 5))
+    }
 }

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  invariants:
+    name: Architecture & Invariant Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Run Invariant Checks
+        run: python3 scripts/check_invariants.py
+
+  build-and-test:
+    name: Build & Unit Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Set up Xcode
+        uses: SteveShi/setup-xcode@v2
+        with:
+          xcode-version: 'latest-stable'
+
+      - name: Setup Tuist
+        uses: jdx/mise-action@v4
+
+      - name: Generate Xcode Project
+        run: tuist generate --no-open
+
+      - name: Run Unit Tests
+        run: |
+          xcodebuild -project MacSSH.xcodeproj \
+            -scheme MacSSH \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            test

@@ -23,12 +23,23 @@ struct SSHConnection: Identifiable, Hashable, Codable {
         self.themeName = themeName
     }
 
+    static let maxHistoryEntries = 10
+
     var displayName: String {
         "\(name) (\(username)@\(host))"
     }
 
     var keychainAccount: String {
         id.uuidString
+    }
+
+    mutating func appendHistory(isSuccess: Bool, timestamp: Date = Date()) {
+        var current = history ?? []
+        current.insert(ConnectionHistoryEntry(timestamp: timestamp, isSuccess: isSuccess), at: 0)
+        if current.count > Self.maxHistoryEntries {
+            current = Array(current.prefix(Self.maxHistoryEntries))
+        }
+        history = current
     }
 
     var defaultKeyPath: String? {

@@ -22,7 +22,7 @@ struct ContentView: View {
 
     var body: some View {
         splitView
-        .frame(minWidth: 850, minHeight: 560)
+        .frame(minWidth: WindowFrameStore.minWindowWidth, minHeight: WindowFrameStore.minWindowHeight)
         .background(WindowAccessor(settings: settings))
         .sheet(isPresented: $model.showingWhatsNew) {
             WhatsNewSheetView()
@@ -791,7 +791,11 @@ enum WindowFrameStore {
     /// Provides the persisted window size to SwiftUI's `WindowGroup.defaultSize`
     /// so SwiftUI's own scene-sizing engine creates the window at the saved size from frame 0.
     static var initialDefaultSize: CGSize {
-        guard let frameString = UserDefaults.standard.string(forKey: frameKey),
+        initialDefaultSize(from: .standard)
+    }
+
+    static func initialDefaultSize(from defaults: UserDefaults) -> CGSize {
+        guard let frameString = defaults.string(forKey: frameKey),
               !frameString.isEmpty else {
             return CGSize(width: defaultWindowWidth, height: defaultWindowHeight)
         }
@@ -800,6 +804,104 @@ enum WindowFrameStore {
             return CGSize(width: defaultWindowWidth, height: defaultWindowHeight)
         }
         return CGSize(width: rawRect.width, height: rawRect.height)
+    }
+
+    static func loadValidatedSavedFrame(
+        from defaults: UserDefaults = .standard,
+        screenFrames: [(frame: NSRect, visibleFrame: NSRect)],
+        fallbackVisibleFrame: NSRect?
+    ) -> NSRect? {
+        guard let frameString = defaults.string(forKey: frameKey), !frameString.isEmpty else {
+            return nil
+        }
+        let rawRect = NSRectFromString(frameString)
+        guard rawRect.width >= minWindowWidth, rawRect.height >= minWindowHeight else {
+            return nil
+        }
+        return clampFrame(rawRect, toScreenFrames: screenFrames, fallbackVisibleFrame: fallbackVisibleFrame)
+    }
+
+    static func clampFrame(
+        _ rect: NSRect,
+        toScreenFrames screens: [(frame: NSRect, visibleFrame: NSRect)],
+        fallbackVisibleFrame: NSRect?
+    ) -> NSRect {
+        let bestScreen = screens.max { a, b in
+            let areaA = a.frame.intersection(rect)
+            let areaB = b.frame.intersection(rect)
+            let scoreA = areaA.isNull ? 0 : areaA.width * areaA.height
+            let scoreB = areaB.isNull ? 0 : areaB.width * areaB.height
+            return scoreA < scoreB
+        }
+
+        let visible: NSRect?
+        if let bestScreen, !bestScreen.frame.intersection(rect).isNull {
+            visible = bestScreen.visibleFrame
+        } else {
+            visible = fallbackVisibleFrame ?? screens.first?.visibleFrame
+        }
+
+        guard let visible else {
+            return NSRect(
+                x: rect.origin.x,
+                y: rect.origin.y,
+                width: max(rect.width, minWindowWidth),
+                height: max(rect.height, minWindowHeight)
+            )
+        }
+
+        let width = min(max(rect.width, minWindowWidth), visible.width)
+        let height = min(max(rect.height, minWindowHeight), visible.height)
+        let x = min(max(rect.origin.x, visible.minX), visible.maxX - width)
+        let y = min(max(rect.origin.y, visible.minY), visible.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    static func purgeLegacySwiftUIWindowFrameKeys(in defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame SwiftUI.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+}
+
+/// Pure state machine governing launch-restoration write locks and close/terminate freezing.
+struct WindowFramePersistenceGate {
+    private(set) var targetRestoredFrame: NSRect?
+    private(set) var isRestoringFrame = false
+    private(set) var hasCompletedInitialRestore = false
+    private(set) var isWindowClosingOrTerminating = false
+    var isApplyingProgrammaticFrame = false
+
+    mutating func beginRestoration(savedFrame: NSRect?) {
+        targetRestoredFrame = savedFrame
+        isRestoringFrame = true
+        hasCompletedInitialRestore = false
+        isWindowClosingOrTerminating = false
+    }
+
+    mutating func unlockForUserInteraction() {
+        guard isRestoringFrame else { return }
+        isRestoringFrame = false
+        hasCompletedInitialRestore = true
+        targetRestoredFrame = nil
+    }
+
+    mutating func completeInitialRestoration() {
+        guard isRestoringFrame, !isWindowClosingOrTerminating else { return }
+        isRestoringFrame = false
+        hasCompletedInitialRestore = true
+        targetRestoredFrame = nil
+    }
+
+    var canPersist: Bool {
+        hasCompletedInitialRestore && !isRestoringFrame && !isWindowClosingOrTerminating && !isApplyingProgrammaticFrame
+    }
+
+    mutating func freezeForCloseOrTerminate() -> Bool {
+        guard !isWindowClosingOrTerminating else { return false }
+        let shouldPersistFinal = hasCompletedInitialRestore && !isRestoringFrame
+        isWindowClosingOrTerminating = true
+        return shouldPersistFinal
     }
 }
 
@@ -839,11 +941,7 @@ private final class WindowAccessorView: NSView {
     private static let minWindowHeight: CGFloat = WindowFrameStore.minWindowHeight
 
     private weak var configuredWindow: NSWindow?
-    private var targetRestoredFrame: NSRect?
-    private var isRestoringFrame = false
-    private var hasCompletedInitialRestore = false
-    private var isApplyingProgrammaticFrame = false
-    private var isWindowClosingOrTerminating = false
+    private var gate = WindowFramePersistenceGate()
     var settings: AppSettings?
 
     func applyAppearance() {
@@ -869,10 +967,7 @@ private final class WindowAccessorView: NSView {
         Self.purgeLegacySwiftUIWindowFrameKeys()
 
         // 1. Snapshot the saved frame BEFORE any window style mutation or observer registration.
-        targetRestoredFrame = Self.loadValidatedSavedFrame(for: window)
-        isRestoringFrame = true
-        hasCompletedInitialRestore = false
-        isWindowClosingOrTerminating = false
+        gate.beginRestoration(savedFrame: Self.loadValidatedSavedFrame(for: window))
 
         // 2. Configure window chrome and appearance.
         window.titlebarAppearsTransparent = true
@@ -888,7 +983,7 @@ private final class WindowAccessorView: NSView {
         applyAppearance()
 
         // 3. Apply the saved frame synchronously before the window is ordered on screen.
-        if let target = targetRestoredFrame {
+        if let target = gate.targetRestoredFrame {
             applyFrameIfNeeded(target, to: window, display: false)
         }
 
@@ -966,36 +1061,31 @@ private final class WindowAccessorView: NSView {
     }
 
     private func unlockRestorationForUserInteraction() {
-        guard isRestoringFrame else { return }
-        isRestoringFrame = false
-        hasCompletedInitialRestore = true
-        targetRestoredFrame = nil
+        gate.unlockForUserInteraction()
     }
 
     private func reassertRestoredFrame() {
-        guard isRestoringFrame, !isWindowClosingOrTerminating, let window = configuredWindow else { return }
+        guard gate.isRestoringFrame, !gate.isWindowClosingOrTerminating, let window = configuredWindow else { return }
         window.setFrameAutosaveName("")
         if isUserInteractingWithWindow(window) {
             unlockRestorationForUserInteraction()
             persistCurrentFrame(of: window)
             return
         }
-        if let target = targetRestoredFrame {
+        if let target = gate.targetRestoredFrame {
             applyFrameIfNeeded(target, to: window, display: window.isVisible)
         }
     }
 
     private func completeInitialRestoration() {
-        guard isRestoringFrame, !isWindowClosingOrTerminating else { return }
+        guard gate.isRestoringFrame, !gate.isWindowClosingOrTerminating else { return }
         if let window = configuredWindow {
             window.setFrameAutosaveName("")
-            if !isUserInteractingWithWindow(window), let target = targetRestoredFrame {
+            if !isUserInteractingWithWindow(window), let target = gate.targetRestoredFrame {
                 applyFrameIfNeeded(target, to: window, display: window.isVisible)
             }
         }
-        isRestoringFrame = false
-        hasCompletedInitialRestore = true
-        targetRestoredFrame = nil
+        gate.completeInitialRestoration()
         if let window = configuredWindow {
             persistCurrentFrame(of: window)
         }
@@ -1007,17 +1097,17 @@ private final class WindowAccessorView: NSView {
     }
 
     @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
-        guard isRestoringFrame, !isWindowClosingOrTerminating, let window = configuredWindow else { return }
+        guard gate.isRestoringFrame, !gate.isWindowClosingOrTerminating, let window = configuredWindow else { return }
         window.setFrameAutosaveName("")
-        if let target = targetRestoredFrame, !window.inLiveResize {
+        if let target = gate.targetRestoredFrame, !window.inLiveResize {
             applyFrameIfNeeded(target, to: window, display: true)
         }
     }
 
     @objc private func handleWindowGeometryChange(_ notification: Notification) {
-        guard !isApplyingProgrammaticFrame, !isWindowClosingOrTerminating, let window = configuredWindow else { return }
+        guard !gate.isApplyingProgrammaticFrame, !gate.isWindowClosingOrTerminating, let window = configuredWindow else { return }
 
-        if isRestoringFrame {
+        if gate.isRestoringFrame {
             if isUserInteractingWithWindow(window) {
                 unlockRestorationForUserInteraction()
                 persistCurrentFrame(of: window)
@@ -1025,41 +1115,42 @@ private final class WindowAccessorView: NSView {
             }
             // Counteract SwiftUI's initial layout pass if it resets window geometry,
             // and never overwrite UserDefaults with transient launch frames.
-            if let target = targetRestoredFrame {
+            if let target = gate.targetRestoredFrame {
                 applyFrameIfNeeded(target, to: window, display: window.isVisible)
             }
             return
         }
 
-        guard hasCompletedInitialRestore else { return }
+        guard gate.hasCompletedInitialRestore else { return }
         persistCurrentFrame(of: window)
     }
 
     @objc private func handleAppDidResignActive(_ notification: Notification) {
-        guard hasCompletedInitialRestore, !isRestoringFrame, !isWindowClosingOrTerminating,
-              let window = configuredWindow else { return }
+        guard gate.canPersist, let window = configuredWindow else { return }
         persistCurrentFrame(of: window)
     }
 
     @objc private func handleWindowWillCloseOrTerminate(_ notification: Notification) {
-        guard !isWindowClosingOrTerminating else { return }
-        if hasCompletedInitialRestore, !isRestoringFrame, let window = configuredWindow {
-            persistCurrentFrame(of: window)
+        let shouldPersist = gate.freezeForCloseOrTerminate()
+        if shouldPersist, let window = configuredWindow {
+            persistFrameUnchecked(of: window)
         }
-        // Freeze further writes so view/inspector teardown during close cannot clobber the frame.
-        isWindowClosingOrTerminating = true
     }
 
     private func applyFrameIfNeeded(_ target: NSRect, to window: NSWindow, display: Bool) {
         let clamped = Self.clampFrameToVisibleScreen(target, fallbackWindow: window)
         guard !Self.framesMatch(window.frame, clamped) else { return }
-        isApplyingProgrammaticFrame = true
+        gate.isApplyingProgrammaticFrame = true
         window.setFrame(clamped, display: display)
-        isApplyingProgrammaticFrame = false
+        gate.isApplyingProgrammaticFrame = false
     }
 
     private func persistCurrentFrame(of window: NSWindow) {
-        guard hasCompletedInitialRestore, !isRestoringFrame, !isWindowClosingOrTerminating, !isApplyingProgrammaticFrame else { return }
+        guard gate.canPersist else { return }
+        persistFrameUnchecked(of: window)
+    }
+
+    private func persistFrameUnchecked(of window: NSWindow) {
         guard window.isVisible, !window.isMiniaturized else { return }
         guard !window.styleMask.contains(.fullScreen) else { return }
 
@@ -1070,47 +1161,19 @@ private final class WindowAccessorView: NSView {
     }
 
     private static func loadValidatedSavedFrame(for window: NSWindow) -> NSRect? {
-        guard let frameString = UserDefaults.standard.string(forKey: frameKey), !frameString.isEmpty else {
-            return nil
-        }
-        let rawRect = NSRectFromString(frameString)
-        guard rawRect.width >= minWindowWidth, rawRect.height >= minWindowHeight else {
-            return nil
-        }
-        return clampFrameToVisibleScreen(rawRect, fallbackWindow: window)
+        let screens = NSScreen.screens.map { (frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let fallback = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        return WindowFrameStore.loadValidatedSavedFrame(
+            from: .standard,
+            screenFrames: screens,
+            fallbackVisibleFrame: fallback
+        )
     }
 
     private static func clampFrameToVisibleScreen(_ rect: NSRect, fallbackWindow: NSWindow?) -> NSRect {
-        let screens = NSScreen.screens
-        let bestScreen = screens.max { a, b in
-            let areaA = a.frame.intersection(rect)
-            let areaB = b.frame.intersection(rect)
-            let scoreA = areaA.isNull ? 0 : areaA.width * areaA.height
-            let scoreB = areaB.isNull ? 0 : areaB.width * areaB.height
-            return scoreA < scoreB
-        }
-
-        let targetScreen: NSScreen?
-        if let bestScreen, !bestScreen.frame.intersection(rect).isNull {
-            targetScreen = bestScreen
-        } else {
-            targetScreen = fallbackWindow?.screen ?? NSScreen.main ?? screens.first
-        }
-
-        guard let visible = targetScreen?.visibleFrame else {
-            return NSRect(
-                x: rect.origin.x,
-                y: rect.origin.y,
-                width: max(rect.width, minWindowWidth),
-                height: max(rect.height, minWindowHeight)
-            )
-        }
-
-        let width = min(max(rect.width, minWindowWidth), visible.width)
-        let height = min(max(rect.height, minWindowHeight), visible.height)
-        let x = min(max(rect.origin.x, visible.minX), visible.maxX - width)
-        let y = min(max(rect.origin.y, visible.minY), visible.maxY - height)
-        return NSRect(x: x, y: y, width: width, height: height)
+        let screens = NSScreen.screens.map { (frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let fallback = fallbackWindow?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        return WindowFrameStore.clampFrame(rect, toScreenFrames: screens, fallbackVisibleFrame: fallback)
     }
 
     private static func framesMatch(_ a: NSRect, _ b: NSRect, tolerance: CGFloat = 0.5) -> Bool {
@@ -1121,9 +1184,6 @@ private final class WindowAccessorView: NSView {
     }
 
     private static func purgeLegacySwiftUIWindowFrameKeys() {
-        let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame SwiftUI.") {
-            defaults.removeObject(forKey: key)
-        }
+        WindowFrameStore.purgeLegacySwiftUIWindowFrameKeys(in: .standard)
     }
 }

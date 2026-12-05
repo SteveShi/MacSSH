@@ -118,7 +118,6 @@ struct ThemePickerView: View {
             .padding(12)
         }
         .frame(width: 480, height: 380)
-        .preferredColorScheme(isDarkTarget == true ? .dark : (isDarkTarget == false ? .light : nil))
         .onAppear {
             if let isDarkTarget {
                 filterMode = isDarkTarget ? .dark : .light
