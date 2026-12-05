@@ -304,6 +304,50 @@ def check_security_and_repo_hygiene(errors: list[str]) -> None:
             )
 
 
+def check_test_userdefaults_isolation(errors: list[str]) -> None:
+    """INV-09: Swift Testing suites mutating UserDefaults.standard must declare .serialized."""
+    tests_dir = TARGETS / "MacSSHTests"
+    for path in sorted(tests_dir.rglob("*.swift")):
+        rel = path.relative_to(ROOT)
+        code = strip_swift_comments(path.read_text(encoding="utf-8"))
+        if "UserDefaults.standard" in code and "@Suite(" in code:
+            if ".serialized" not in code:
+                errors.append(
+                    f"INV-09: {rel} mutates UserDefaults.standard without @Suite(..., .serialized)"
+                )
+
+
+def check_swiftui_view_stable_ids(errors: list[str]) -> None:
+    """INV-10: SwiftUI View files must not define ephemeral `id = UUID()` on view-local row models."""
+    for path in swift_files():
+        if "MacSSHTests" in path.parts:
+            continue
+        rel = path.relative_to(ROOT)
+        code = strip_swift_comments(path.read_text(encoding="utf-8"))
+        if ": View" in code and re.search(r"\b(?:let|var)\s+id\s*=\s*UUID\(\)", code):
+            errors.append(
+                f"INV-10: {rel} uses ephemeral `id = UUID()` in a SwiftUI View file (use stable String/enum IDs)"
+            )
+
+
+def check_settings_didset_reentrancy(errors: list[str]) -> None:
+    """INV-11: Self-clamping didSet observers in AppSettings must return early before persisting."""
+    settings_path = TARGETS / "MacSSHApp/App/AppSettings.swift"
+    code = strip_swift_comments(settings_path.read_text(encoding="utf-8"))
+    for m in re.finditer(r"^\s*var\s+(\w+)\s*:\s*[^\{]+\{", code, re.M):
+        prop = m.group(1)
+        block = extract_brace_block(code, m.start()) or ""
+        didset_m = re.search(r"\bdidSet\b", block)
+        if not didset_m:
+            continue
+        didset_block = extract_brace_block(block, didset_m.start()) or ""
+        if re.search(rf"\b{re.escape(prop)}\s*=", didset_block):
+            if "return" not in didset_block:
+                errors.append(
+                    f"INV-11: AppSettings.{prop} didSet mutates itself without an early `return` guard before save()"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     checks = [
@@ -315,6 +359,9 @@ def main() -> int:
         check_manifest_and_version_consistency,
         check_localization_catalog,
         check_security_and_repo_hygiene,
+        check_test_userdefaults_isolation,
+        check_swiftui_view_stable_ids,
+        check_settings_didset_reentrancy,
     ]
     for check in checks:
         check(errors)

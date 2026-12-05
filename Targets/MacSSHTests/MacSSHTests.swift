@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import MacSSH
 
-@Suite("MacSSH Security & Regression Tests")
+@Suite("MacSSH Security & Regression Tests", .serialized)
 struct MacSSHTests {
     @Test("AppSettings persists syncEncryptData across restarts")
     func testSyncEncryptDataPersistence() {
