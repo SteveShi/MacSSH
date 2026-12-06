@@ -102,7 +102,7 @@ struct TitlebarSessionTabBar: View {
                         id: tab.id,
                         title: tab.name,
                         isSelected: isSelected,
-                        isConnected: true,
+                        isConnected: tab.isTerminalActive,
                         canClose: model.localTabs.count > 1,
                         programStatusStore: tab.programStatusStore,
                         onSelect: {

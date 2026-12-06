@@ -331,4 +331,64 @@ struct MacSSHTests {
         TerminalView.deactivateTab(tabB)
         #expect(tabB.terminalModel.isMonitoringVisible == false)
     }
+
+    @Test("LocalTerminalStatusBar classifies running, clean exit, and error exit status dots")
+    @MainActor
+    func testLocalTerminalStatusDotClassification() {
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: false, exitCode: nil) == .running)
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: false, exitCode: 1) == .running)
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: true, exitCode: nil) == .exitedClean)
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: true, exitCode: 0) == .exitedClean)
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: true, exitCode: 1) == .exitedError)
+        #expect(LocalTerminalStatusBar.statusDotKind(isProcessExited: true, exitCode: 130) == .exitedError)
+    }
+
+    @Test("LocalProcessMonitor detects dead PTY PID without falling back to sibling tabs")
+    func testLocalProcessMonitorSnapshotLiveness() {
+        let siblingProcs: [LocalProcessMonitor.ProcEntry] = [
+            .init(pid: 200, ppid: 1, start: 100.0, name: "zsh"),
+            .init(pid: 201, ppid: 200, start: 101.0, name: "vim")
+        ]
+
+        // Missing authoritative ptyPid must report exited, never grab sibling tab PID 200
+        let deadSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
+            ptyPid: 999,
+            foregroundPid: nil,
+            hasObservedLiveProcess: true,
+            procs: siblingProcs
+        )
+        #expect(deadSnapshot == LocalProcessSnapshot(processName: nil, isAlive: false))
+
+        // Live ptyPid resolves newest descendant foreground process
+        let liveSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
+            ptyPid: 200,
+            foregroundPid: nil,
+            hasObservedLiveProcess: false,
+            procs: siblingProcs
+        )
+        #expect(liveSnapshot == LocalProcessSnapshot(processName: "vim", isAlive: true))
+
+        // Daemon bridge delegates foreground name to macsshd lookup
+        let daemonProcs: [LocalProcessMonitor.ProcEntry] = [
+            .init(pid: 300, ppid: 1, start: 100.0, name: "macssh-cli")
+        ]
+        let daemonSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
+            ptyPid: 300,
+            foregroundPid: 300,
+            hasObservedLiveProcess: true,
+            procs: daemonProcs,
+            daemonForegroundLookup: { "htop" }
+        )
+        #expect(daemonSnapshot == LocalProcessSnapshot(processName: "htop", isAlive: true))
+
+        // Nil ptyPid after prior live observation reports exited when daemon session is gone
+        let cleanedUpSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
+            ptyPid: nil,
+            foregroundPid: nil,
+            hasObservedLiveProcess: true,
+            procs: siblingProcs,
+            daemonForegroundLookup: { nil }
+        )
+        #expect(cleanedUpSnapshot == LocalProcessSnapshot(processName: nil, isAlive: false))
+    }
 }

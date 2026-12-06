@@ -475,6 +475,14 @@ struct ContentView: View {
         let isLast = index == model.localTabs.count - 1
         let canClose = model.localTabs.count > 1
 
+        if tab.isProcessExited {
+            Button(String(localized: "Restart")) {
+                tab.restart()
+            }
+
+            Divider()
+        }
+
         Button(String(localized: "Rename Tab...")) {
             tab.isRenaming = true
         }
@@ -669,7 +677,11 @@ private struct BerthLocalTabRow: View {
                 .frame(width: 20)
 
             RoundedRectangle(cornerRadius: 1.5)
-                .fill(Color.green.opacity(0.8))
+                .fill(
+                    tab.isTerminalActive
+                        ? Color.green.opacity(0.8)
+                        : ((tab.exitCode ?? 0) != 0 ? Color.red.opacity(0.75) : Color.gray.opacity(0.35))
+                )
                 .frame(width: 3, height: 26)
 
             Text(tab.name)

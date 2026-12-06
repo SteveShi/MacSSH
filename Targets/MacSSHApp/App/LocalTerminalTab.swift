@@ -7,8 +7,8 @@ import MactermKit
 @MainActor
 final class LocalTerminalTab: Identifiable {
     let id: UUID
-    /// Whether this tab's shell process is backed by `macsshd` (decided at tab creation).
-    let isDaemonBacked: Bool
+    /// Whether this tab's shell process is backed by `macsshd` (decided at tab creation or restart).
+    var isDaemonBacked: Bool
     private weak var appSettings: AppSettings?
     @ObservationIgnored private var titleSyncTask: Task<Void, Never>?
 
@@ -29,12 +29,25 @@ final class LocalTerminalTab: Identifiable {
         }
     }
     /// The actual NSView is owned here so it survives SwiftUI navigation.
-    let surfaceView: GhosttySurfaceView
+    var surfaceView: GhosttySurfaceView
     let programStatusStore = TerminalProgramStatusStore()
     var isRenaming: Bool = false
     var hasCustomUserTitle: Bool = false
     var currentDirectoryPath: String? = NSHomeDirectory()
-    let connectedAt: Date = Date()
+    var connectedAt: Date = Date()
+    /// Whether the primary local shell process has exited.
+    var isProcessExited: Bool = false
+    /// Exit code reported when the primary local shell process exited, if known.
+    var exitCode: Int32? = nil
+    /// Timestamp when the primary local shell process exited.
+    var exitedAt: Date? = nil
+    /// Tracks whether the child process was observed alive at least once,
+    /// preventing false exit detection while the PTY is still spawning.
+    var hasObservedLiveProcess: Bool = false
+
+    var isTerminalActive: Bool {
+        !isProcessExited
+    }
     var showInspector: Bool = UserDefaults.standard.object(forKey: "showLocalInspector") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(showInspector, forKey: "showLocalInspector")
@@ -159,6 +172,66 @@ final class LocalTerminalTab: Identifiable {
         }
     }
 
+    /// Replaces an exited (or running) primary local surface with a fresh shell session.
+    /// Preserves `macsshd` persistence when `keepLocalSessionsAlive` is enabled.
+    func restart() {
+        let settings = appSettings ?? AppSettings()
+        let built = Self.makeSurfaceConfig(
+            sessionKey: id.uuidString,
+            title: name,
+            workingDirectory: currentDirectoryPath,
+            settings: settings
+        )
+
+        let newSurface = GhosttySurfaceView(config: built.config)
+        GhosttyTerminalView.applyTerminalConfig(
+            to: newSurface,
+            fontName: settings.fontName,
+            fontSize: settings.fontSize,
+            theme: settings.theme,
+            vibrancyEnabled: settings.vibrancyEnabled,
+            appSettings: settings
+        )
+        setupMenuBuilder(for: newSurface, localTab: self)
+        configureSurfaceEvents(for: newSurface, isSplitSurface: false)
+
+        let oldSurface = self.surfaceView
+        oldSurface.onEvent = nil
+
+        self.isDaemonBacked = built.isDaemonBacked
+        self.isProcessExited = false
+        self.exitCode = nil
+        self.exitedAt = nil
+        self.hasObservedLiveProcess = false
+        self.connectedAt = Date()
+        self.programStatusStore.reset()
+        self.surfaceView = newSurface
+
+        oldSurface.tearDown()
+    }
+
+    /// Marks the primary local shell process as exited without discarding terminal output.
+    func markProcessExited(exitCode: Int32? = nil, at date: Date = Date()) {
+        if let exitCode {
+            self.exitCode = exitCode
+        }
+        if !self.isProcessExited {
+            self.isProcessExited = true
+            self.exitedAt = date
+        }
+        self.programStatusStore.reset()
+    }
+
+    /// Updates liveness observed by `LocalProcessMonitor` to catch clean exits
+    /// even when Ghostty suppresses `GHOSTTY_ACTION_SHOW_CHILD_EXITED`.
+    func recordProcessLiveness(isAlive: Bool, at date: Date = Date()) {
+        if isAlive {
+            hasObservedLiveProcess = true
+        } else if hasObservedLiveProcess && !isProcessExited {
+            markProcessExited(exitCode: nil, at: date)
+        }
+    }
+
     // MARK: - Shell Integration Events
 
     func configureSurfaceEvents(for surface: GhosttySurfaceView, isSplitSurface: Bool = false) {
@@ -170,7 +243,7 @@ final class LocalTerminalTab: Identifiable {
         }
     }
 
-    private func handleTerminalEvent(_ event: GhosttyTerminalEvent, isSplitSurface: Bool) {
+    func handleTerminalEvent(_ event: GhosttyTerminalEvent, isSplitSurface: Bool) {
         let shellIntegrationEnabled = appSettings?.shellIntegrationEnabled
             ?? (UserDefaults.standard.object(forKey: "shellIntegrationEnabled") as? Bool ?? true)
         let commandCompletionNotification = appSettings?.commandCompletionNotification
@@ -208,11 +281,11 @@ final class LocalTerminalTab: Identifiable {
         case .bell, .desktopNotification:
             break
 
-        case .childExited:
+        case .childExited(let code):
             if isSplitSurface {
                 self.closeSplit(killDaemonSession: false)
             } else {
-                self.programStatusStore.reset()
+                self.markProcessExited(exitCode: Int32(bitPattern: code))
             }
 
         case .programStatus(let report):

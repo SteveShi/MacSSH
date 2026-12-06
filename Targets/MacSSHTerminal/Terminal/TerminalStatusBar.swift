@@ -166,17 +166,49 @@ struct TerminalStatusBar: View {
 
 @MainActor
 struct LocalTerminalStatusBar: View {
+    enum StatusDotKind: Equatable, Sendable {
+        case running
+        case exitedClean
+        case exitedError
+    }
+
     let tab: LocalTerminalTab
     var isDarkMode: Bool = true
     @State private var shellName: String = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
 
+    static func statusDotKind(isProcessExited: Bool, exitCode: Int32?) -> StatusDotKind {
+        guard isProcessExited else { return .running }
+        return (exitCode ?? 0) != 0 ? .exitedError : .exitedClean
+    }
+
+    private var statusDotColor: Color {
+        switch Self.statusDotKind(isProcessExited: tab.isProcessExited, exitCode: tab.exitCode) {
+        case .running:
+            return Color(red: 0.2, green: 0.85, blue: 0.4)
+        case .exitedError:
+            return Color.red
+        case .exitedClean:
+            return Color.secondary.opacity(0.5)
+        }
+    }
+
+    private func statusText(now: Date) -> String {
+        if !tab.isProcessExited {
+            return "\(String(localized: "Connected")) \(durationString(from: tab.connectedAt, to: now))"
+        }
+        if let code = tab.exitCode, code != 0 {
+            return String(localized: "Exited (code \(code))")
+        }
+        return String(localized: "Exited")
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { context in
             HStack(spacing: 8) {
-                // Left: Green dot + shell name + connected duration
+                // Left: Status dot + shell name + daemon indicator + state/restart
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(Color(red: 0.2, green: 0.85, blue: 0.4))
+                        .fill(statusDotColor)
                         .frame(width: 5.5, height: 5.5)
 
                     Text(shellName)
@@ -189,8 +221,20 @@ struct LocalTerminalStatusBar: View {
                             .help(String(localized: "Persistent session managed by macsshd"))
                     }
 
-                    Text("\(String(localized: "Connected")) \(durationString(from: tab.connectedAt, to: context.date))")
-                        .foregroundStyle(.tertiary)
+                    Text(statusText(now: context.date))
+                        .foregroundStyle(tab.isProcessExited && (tab.exitCode ?? 0) != 0 ? AnyShapeStyle(Color.red.opacity(0.85)) : AnyShapeStyle(.tertiary))
+
+                    if tab.isProcessExited {
+                        Button {
+                            tab.restart()
+                        } label: {
+                            Label(String(localized: "Restart"), systemImage: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help(String(localized: "Restart local shell session"))
+                    }
                 }
 
                 Spacer()
@@ -226,10 +270,17 @@ struct LocalTerminalStatusBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
-        .task(id: tab.id) {
+        .task(id: "\(tab.id.uuidString)-\(tab.connectedAt.timeIntervalSince1970)") {
             while !Task.isCancelled {
-                shellName = await LocalProcessMonitor.shared.refreshProcessName(for: tab)
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if tab.isProcessExited { break }
+                let snapshot = await LocalProcessMonitor.shared.refreshProcessSnapshot(for: tab)
+                if let name = snapshot.processName, !name.isEmpty {
+                    shellName = name
+                }
+                tab.recordProcessLiveness(isAlive: snapshot.isAlive)
+                if tab.isProcessExited { break }
+                let intervalNs: UInt64 = tab.hasObservedLiveProcess ? 2_500_000_000 : 400_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
     }
@@ -248,7 +299,12 @@ struct LocalTerminalStatusBar: View {
 
 // MARK: - Asynchronous Local Process Monitor
 
-/// Monitors the foreground process of local terminal tabs on a background thread.
+struct LocalProcessSnapshot: Equatable, Sendable {
+    let processName: String?
+    let isAlive: Bool
+}
+
+/// Monitors the foreground process and liveness of local terminal tabs on a background thread.
 /// Caches resolved names so the main thread (and SwiftUI TimelineView) is NEVER blocked
 /// by `sysctl(KERN_PROC_ALL)` during keystrokes, command executions, or screen clears.
 @MainActor
@@ -257,103 +313,129 @@ final class LocalProcessMonitor {
 
     private static let queryQueue = DispatchQueue(label: "com.steveshi.macssh.process-monitor", qos: .utility)
 
-    private var cache: [UUID: String] = [:]
-    private var lastQueryTime: [UUID: Date] = [:]
+    private struct CacheEntry {
+        let snapshot: LocalProcessSnapshot
+        let sessionStartedAt: Date
+        let queriedAt: Date
+    }
 
-    func refreshProcessName(for tab: LocalTerminalTab) async -> String {
+    private var cache: [UUID: CacheEntry] = [:]
+
+    func refreshProcessSnapshot(for tab: LocalTerminalTab) async -> LocalProcessSnapshot {
         let id = tab.id
         let now = Date()
 
         // Evict stale closed-tab entries periodically so cache does not grow unboundedly.
-        if lastQueryTime.count > 32 {
+        if cache.count > 32 {
             let cutoff = now.addingTimeInterval(-300)
-            for (tabID, ts) in lastQueryTime where ts < cutoff {
-                lastQueryTime.removeValue(forKey: tabID)
-                cache.removeValue(forKey: tabID)
-            }
+            cache = cache.filter { $0.value.queriedAt >= cutoff }
         }
 
-        if let cached = cache[id], let lastTime = lastQueryTime[id], now.timeIntervalSince(lastTime) < 2.0 {
-            return cached
+        if let cached = cache[id],
+           cached.sessionStartedAt == tab.connectedAt,
+           tab.hasObservedLiveProcess,
+           now.timeIntervalSince(cached.queriedAt) < 2.0 {
+            return cached.snapshot
         }
 
         let ptyPid = tab.surfaceView.ptyPID
         let fgPid = tab.surfaceView.foregroundProcessID
-        let connectedAt = tab.connectedAt
+        let hasObservedLive = tab.hasObservedLiveProcess
         let sessionKey = tab.isDaemonBacked ? tab.id.uuidString : nil
-        let defaultShell = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
 
-        let resolved: String = await withCheckedContinuation { continuation in
+        let snapshot: LocalProcessSnapshot = await withCheckedContinuation { continuation in
             Self.queryQueue.async {
-                let name = Self.resolveForegroundProcess(
+                let procs = Self.allProcesses()
+                let daemonLookup: (() -> String?)? = sessionKey.map { key in
+                    {
+                        if let response = try? UnixSocketWire.sendOneShotRequest(.listSessions, autostart: false),
+                           case .sessionList(let sessions) = response,
+                           let target = sessions.first(where: { $0.sessionKey == key }),
+                           !target.foregroundProcessName.isEmpty {
+                            return target.foregroundProcessName
+                        }
+                        return nil
+                    }
+                }
+                let result = Self.resolveProcessSnapshot(
                     ptyPid: ptyPid,
                     foregroundPid: fgPid,
-                    connectedAt: connectedAt,
-                    sessionKey: sessionKey
-                ) ?? defaultShell
-                continuation.resume(returning: name)
+                    hasObservedLiveProcess: hasObservedLive,
+                    procs: procs,
+                    daemonForegroundLookup: daemonLookup
+                )
+                continuation.resume(returning: result)
             }
         }
 
-        self.cache[id] = resolved
-        self.lastQueryTime[id] = Date()
-        return resolved
+        self.cache[id] = CacheEntry(
+            snapshot: snapshot,
+            sessionStartedAt: tab.connectedAt,
+            queriedAt: Date()
+        )
+        return snapshot
     }
 
-    private struct ProcEntry: Sendable {
+    struct ProcEntry: Sendable {
         let pid: pid_t
         let ppid: pid_t
         let start: TimeInterval
         let name: String?
     }
 
-    private nonisolated static func resolveForegroundProcess(
+    nonisolated static func resolveProcessSnapshot(
         ptyPid: pid_t?,
         foregroundPid: pid_t?,
-        connectedAt: Date,
-        sessionKey: String? = nil
-    ) -> String? {
-        let procs = allProcesses()
-        guard !procs.isEmpty else { return nil }
-
-        if let foregroundPid, foregroundPid > 0,
-           let fgNode = procs.first(where: { $0.pid == foregroundPid }),
-           let fgName = fgNode.name, !fgName.isEmpty, fgName != "macssh-cli" {
-            return fgName
-        }
-
-        var current: ProcEntry?
-        if let ptyPid, ptyPid > 0, let node = procs.first(where: { $0.pid == ptyPid }) {
-            current = node
-        } else {
-            let tabStartTime = connectedAt.timeIntervalSince1970
-            let myPid = getpid()
-            current = procs
-                .filter { $0.ppid == myPid }
-                .min { abs($0.start - tabStartTime) < abs($1.start - tabStartTime) }
-        }
-        guard current != nil else { return nil }
-
-        var depth = 0
-        while depth < 16 {
-            guard let newest = procs
-                .filter({ $0.ppid == current!.pid })
-                .max(by: { $0.start < $1.start }) else { break }
-            current = newest
-            depth += 1
-        }
-        guard let name = current?.name, !name.isEmpty else { return nil }
-
-        if name == "macssh-cli", let sessionKey {
-            if let response = try? UnixSocketWire.sendOneShotRequest(.listSessions, autostart: false),
-               case .sessionList(let sessions) = response,
-               let target = sessions.first(where: { $0.sessionKey == sessionKey }),
-               !target.foregroundProcessName.isEmpty {
-                return target.foregroundProcessName
+        hasObservedLiveProcess: Bool,
+        procs: [ProcEntry],
+        daemonForegroundLookup: (() -> String?)? = nil
+    ) -> LocalProcessSnapshot {
+        if let ptyPid, ptyPid > 0 {
+            guard !procs.isEmpty else {
+                return LocalProcessSnapshot(processName: nil, isAlive: hasObservedLiveProcess)
             }
+            guard var current = procs.first(where: { $0.pid == ptyPid }) else {
+                return LocalProcessSnapshot(processName: nil, isAlive: false)
+            }
+
+            if let foregroundPid, foregroundPid > 0,
+               let fgNode = procs.first(where: { $0.pid == foregroundPid }),
+               let fgName = fgNode.name, !fgName.isEmpty, fgName != "macssh-cli" {
+                return LocalProcessSnapshot(processName: fgName, isAlive: true)
+            }
+
+            var depth = 0
+            while depth < 16 {
+                guard let newest = procs
+                    .filter({ $0.ppid == current.pid })
+                    .max(by: { $0.start < $1.start }) else { break }
+                current = newest
+                depth += 1
+            }
+
+            guard let name = current.name, !name.isEmpty else {
+                return LocalProcessSnapshot(processName: nil, isAlive: true)
+            }
+
+            if name == "macssh-cli" {
+                if let daemonName = daemonForegroundLookup?(), !daemonName.isEmpty {
+                    return LocalProcessSnapshot(processName: daemonName, isAlive: true)
+                }
+                return LocalProcessSnapshot(processName: nil, isAlive: true)
+            }
+
+            return LocalProcessSnapshot(processName: name, isAlive: true)
         }
 
-        return name
+        // ptyPid == nil: either still spawning, or Ghostty cleaned up after exit.
+        if hasObservedLiveProcess {
+            if let daemonName = daemonForegroundLookup?(), !daemonName.isEmpty {
+                return LocalProcessSnapshot(processName: daemonName, isAlive: true)
+            }
+            return LocalProcessSnapshot(processName: nil, isAlive: false)
+        }
+
+        return LocalProcessSnapshot(processName: nil, isAlive: false)
     }
 
     private nonisolated static func allProcesses() -> [ProcEntry] {

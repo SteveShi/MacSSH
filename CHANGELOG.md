@@ -1,3 +1,17 @@
+## [2.4.10] - 2026-12-07
+
+### Fixed
+- **Local Terminal Exit State & Restart (`MactermKit 1.0.39`)**: Wired `LocalTerminalTab` to track primary shell exit state (`isProcessExited`, `exitCode`, `exitedAt`) from `.childExited` and `LocalProcessMonitor` liveness snapshots while preserving `macsshd` background persistence. Updated the titlebar tab chip, sidebar indicator, and bottom status bar to reflect clean and error exits (stopping duration ticks, showing exit codes, and offering an inline/context-menu Restart action).
+- **Ghostty Clean-Exit Callback (`MactermKit 1.0.39`)**: Connected `close_surface_cb` in `GhosttyRuntime` so normal shell exits (`!processAlive`) emit `.childExited(exitCode: 0)` instead of dropping the callback; eliminated `LocalProcessMonitor`'s fallback to sibling tab PIDs after a root PTY process exits.
+
+---
+
+### Chinese
+### 修复
+- **本地终端退出状态与重启入口（`MactermKit 1.0.39`）**：`LocalTerminalTab` 记录主终端退出状态、退出码与退出时间，保留 `macsshd` 后台保活能力；顶部标签圆点、侧边栏竖条与底部状态栏同步展示正常退出与错误退出态，停止连接计时并提供状态栏与右键菜单「重新启动」入口。
+- **Ghostty 正常退出回调与进程存活检测（`MactermKit 1.0.39`）**：`GhosttyRuntime` 接入 `close_surface_cb`，子进程正常结束（`!processAlive`）发射 `.childExited(exitCode: 0)`；重构 `LocalProcessMonitor` 为 `LocalProcessSnapshot`，消除失效 `ptyPID` 误匹配兄弟标签页进程的缺陷。
+
+---
 ## [2.4.9] - 2026-12-06
 
 ### Changed
