@@ -300,4 +300,35 @@ struct MacSSHTests {
         #expect(endpoint == "root@104.224.158.187:28222")
         #expect(!endpoint.contains(","))
     }
+
+    @Test("TerminalView enables monitoring while visible regardless of inspector state and pauses on tab switch")
+    @MainActor
+    func testTerminalMonitoringVisibilityLifecycle() {
+        let settings = AppSettings()
+        let appModel = AppModel(settings: settings)
+        let connA = SSHConnection(name: "ServerA", host: "10.0.0.1", port: 22, username: "ops")
+        let connB = SSHConnection(name: "ServerB", host: "10.0.0.2", port: 22, username: "ops")
+        let tabA = appModel.tabForConnection(connA)
+        let tabB = appModel.tabForConnection(connB)
+
+        // Default inspector tab is .sftp and inspector may be closed; status bar still needs monitoring.
+        tabA.showInspector = false
+        tabA.inspectorTab = .sftp
+        #expect(tabA.terminalModel.isMonitoringVisible == false)
+
+        TerminalView.activateTab(tabA)
+        #expect(tabA.terminalModel.isMonitoringVisible == true)
+
+        // Switching to another SSH tab looks up the previous tab and pauses its monitoring.
+        #expect(appModel.sessionTab(withID: tabA.id) === tabA)
+        if let oldTab = appModel.sessionTab(withID: tabA.id) {
+            TerminalView.deactivateTab(oldTab)
+        }
+        TerminalView.activateTab(tabB)
+        #expect(tabA.terminalModel.isMonitoringVisible == false)
+        #expect(tabB.terminalModel.isMonitoringVisible == true)
+
+        TerminalView.deactivateTab(tabB)
+        #expect(tabB.terminalModel.isMonitoringVisible == false)
+    }
 }

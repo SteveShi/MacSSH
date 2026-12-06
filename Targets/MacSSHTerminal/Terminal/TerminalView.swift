@@ -57,21 +57,16 @@ struct TerminalView: View {
         }
         .background(ThemeColors.terminalBackground(isDark: settings.isDarkMode))
         .onAppear {
-            tab.cachedSurface?.setOccluded(false)
-            tab.splitSurface?.setOccluded(false)
-            tab.programStatusStore.acknowledgeDoneStatuses()
-            updateMonitoringVisibility()
+            Self.activateTab(tab)
         }
         .onDisappear {
-            tab.cachedSurface?.setOccluded(true)
-            tab.splitSurface?.setOccluded(true)
-            model.setMonitoringVisible(false)
+            Self.deactivateTab(tab)
         }
-        .onChange(of: tab.showInspector) { _, _ in
-            updateMonitoringVisibility()
-        }
-        .onChange(of: tab.inspectorTab) { _, _ in
-            updateMonitoringVisibility()
+        .onChange(of: tab.id) { oldTabID, _ in
+            if let oldTab = appModel.sessionTab(withID: oldTabID) {
+                Self.deactivateTab(oldTab)
+            }
+            Self.activateTab(tab)
         }
         .onChange(of: model.hostKeyVerifiedToken) { _, newToken in
             guard newToken != nil else { return }
@@ -209,8 +204,17 @@ struct TerminalView: View {
 
     // MARK: - Actions
 
-    private func updateMonitoringVisibility() {
-        model.setMonitoringVisible(tab.showInspector && tab.inspectorTab == .monitor)
+    static func activateTab(_ targetTab: SessionTab) {
+        targetTab.cachedSurface?.setOccluded(false)
+        targetTab.splitSurface?.setOccluded(false)
+        targetTab.programStatusStore.acknowledgeDoneStatuses()
+        targetTab.terminalModel.setMonitoringVisible(true)
+    }
+
+    static func deactivateTab(_ targetTab: SessionTab) {
+        targetTab.cachedSurface?.setOccluded(true)
+        targetTab.splitSurface?.setOccluded(true)
+        targetTab.terminalModel.setMonitoringVisible(false)
     }
 
     private func startConnection(forceReconnect: Bool = false) {

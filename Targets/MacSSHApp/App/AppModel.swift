@@ -269,6 +269,14 @@ final class AppModel {
     }
 
     @MainActor
+    func sessionTab(withID id: SessionTab.ID) -> SessionTab? {
+        if let open = openTabs.first(where: { $0.id == id }) {
+            return open
+        }
+        return transientTabs.values.first(where: { $0.id == id })
+    }
+
+    @MainActor
     func openConnection(_ connection: SSHConnection, autoConnect: Bool = false) {
         let tab: SessionTab
         if let existing = openTabs.first(where: { $0.connection.id == connection.id }) {

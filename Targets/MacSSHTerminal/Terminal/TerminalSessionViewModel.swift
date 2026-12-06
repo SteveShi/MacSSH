@@ -45,7 +45,7 @@ final class TerminalSessionViewModel {
     private var reconnectAttempts: Int = 0
     private let maxReconnectAttempts: Int = 3
     private var reconnectTask: Task<Void, Never>?
-    private var isMonitoringVisible: Bool = false
+    private(set) var isMonitoringVisible: Bool = false
     private var lastCpuTicks: (idle: UInt64, total: UInt64)? = nil
     private var lastNetBytes: (rx: UInt64, tx: UInt64)? = nil
     private var lastPollTime: Date = Date()

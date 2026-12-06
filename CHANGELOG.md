@@ -1,3 +1,17 @@
+## [2.4.8] - 2026-12-06
+
+### Fixed
+- **Status Bar CPU/Memory/Disk Monitoring**: Activated `TerminalSessionViewModel` monitoring whenever `TerminalView` is visible (`onAppear` / `onDisappear` / `onChange(of: tab.id)`) rather than gating on `tab.showInspector && tab.inspectorTab == .monitor`, so the bottom status bar loads CPU, Memory, and Disk metrics upon connecting and pauses background polling when switching tabs.
+- **Sidebar / Inspector Toggle `SIGWINCH` Flood (`MactermKit 1.0.37`)**: Restored an 80ms debounce for non-live-resize (`window.inLiveResize == false`) updates in `GhosttySurfaceView.updateSurfaceSize()` while keeping 30ms throttling during window-drag live resize and flushing on `viewDidEndLiveResize()`, preventing SwiftUI sidebar/inspector animations from flooding `oh-my-zsh` / `RPROMPT` SSH shells with stacked prompt redraws.
+
+---
+
+### Chinese
+### 修复
+- **底部状态栏 CPU / 内存 / 磁盘监控即时加载**：解除 `TerminalView` 对检查器打开且停留在实时监控标签页的限制，改为随终端视图可见状态（`onAppear` / `onDisappear` / `onChange(of: tab.id)`）启用与暂停后台监控，连接后状态栏即可直接显示资源占用并在切换会话标签时自动暂停旧会话轮询。
+- **侧边栏切换导致 oh-my-zsh 刷屏与提示符错位（`MactermKit 1.0.37`）**：在 `GhosttySurfaceView.updateSurfaceSize()` 中区分窗口拖拽（`inLiveResize == true` 保持 30ms 节流并在 `viewDidEndLiveResize` 刷新最终尺寸）与界面动画（`inLiveResize == false` 恢复 80ms 防抖并合并相同目标尺寸），消除侧边栏/检查器开关动画期间连续发送 `SIGWINCH` 导致的提示符多行堆叠与错位问题。
+
+---
 ## [2.4.7] - 2026-12-06
 
 ### Fixed

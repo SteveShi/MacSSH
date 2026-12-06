@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/MactermKit.git",
       "state" : {
-        "revision" : "f25cd87d7b861b187937a4fab88e012d35874905",
-        "version" : "1.0.36"
+        "revision" : "dbdcd101bb2980105335b7a0d203167225b3d389",
+        "version" : "1.0.37"
       }
     },
     {
