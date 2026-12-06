@@ -1,3 +1,15 @@
+## [2.4.9] - 2026-12-06
+
+### Changed
+- Automatically bumped dependencies to SSH2Kit version 1.3.33 and MactermKit version 1.0.38.
+
+---
+
+### Chinese
+### 变更
+- 自动更新依赖项 SSH2Kit 至版本 1.3.33，MactermKit 至版本 1.0.38。
+
+---
 ## [2.4.8] - 2026-12-06
 
 ### Fixed
