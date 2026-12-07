@@ -215,7 +215,7 @@ struct LocalTerminalStatusBar: View {
                         .foregroundStyle(Color.secondary)
 
                     if tab.isDaemonBacked {
-                        Image(systemName: "bolt.horizontal.circle.fill")
+                        Image(systemName: "bolt.circle.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                             .help(String(localized: "Persistent session managed by macsshd"))
@@ -383,6 +383,17 @@ final class LocalProcessMonitor {
         let name: String?
     }
 
+    private nonisolated static let wrapperProcessNames: Set<String> = [
+        "login", "macssh-cli"
+    ]
+
+    private nonisolated static func normalizedProcessName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.hasPrefix("-") ? String(raw.dropFirst()) : raw
+        let base = URL(fileURLWithPath: trimmed).lastPathComponent
+        return base.isEmpty ? nil : base
+    }
+
     nonisolated static func resolveProcessSnapshot(
         ptyPid: pid_t?,
         foregroundPid: pid_t?,
@@ -400,12 +411,17 @@ final class LocalProcessMonitor {
 
             if let foregroundPid, foregroundPid > 0,
                let fgNode = procs.first(where: { $0.pid == foregroundPid }),
-               let fgName = fgNode.name, !fgName.isEmpty, fgName != "macssh-cli" {
+               let fgName = normalizedProcessName(fgNode.name),
+               !wrapperProcessNames.contains(fgName) {
                 return LocalProcessSnapshot(processName: fgName, isAlive: true)
             }
 
             var depth = 0
             while depth < 16 {
+                if let currentName = normalizedProcessName(current.name),
+                   currentName == "macssh-cli" || currentName == "macsshd" {
+                    break
+                }
                 guard let newest = procs
                     .filter({ $0.ppid == current.pid })
                     .max(by: { $0.start < $1.start }) else { break }
@@ -413,14 +429,18 @@ final class LocalProcessMonitor {
                 depth += 1
             }
 
-            guard let name = current.name, !name.isEmpty else {
+            guard let name = normalizedProcessName(current.name) else {
                 return LocalProcessSnapshot(processName: nil, isAlive: true)
             }
 
-            if name == "macssh-cli" {
+            if name == "macssh-cli" || name == "macsshd" {
                 if let daemonName = daemonForegroundLookup?(), !daemonName.isEmpty {
                     return LocalProcessSnapshot(processName: daemonName, isAlive: true)
                 }
+                return LocalProcessSnapshot(processName: nil, isAlive: true)
+            }
+
+            if name == "login" {
                 return LocalProcessSnapshot(processName: nil, isAlive: true)
             }
 

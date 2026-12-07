@@ -1,3 +1,15 @@
+## [2.4.11] - 2026-12-07
+
+### Fixed
+- **Local Status Bar Process Name & Daemon Badge**: Filtered `/usr/bin/login` and `macssh-cli` wrappers in `LocalProcessMonitor.resolveProcessSnapshot`, stopping traversal at `macssh-cli` / `macsshd` so daemon-backed tabs query `macsshd` for the true foreground process instead of displaying `login` or bleeding into sibling tabs. Replaced the `bolt.horizontal.circle.fill` daemon badge with `bolt.circle.fill` to avoid looking like a disconnected plug.
+
+---
+
+### Chinese
+### 修复
+- **本地状态栏进程名与持久会话图标**：在 `LocalProcessMonitor.resolveProcessSnapshot` 中过滤 `/usr/bin/login` 与 `macssh-cli` 包装进程，并在 `macssh-cli` / `macsshd` 节点停止向下遍历兄弟标签进程树，确保持久会话准确查询 `macsshd` 内的实际前台进程名；将 `macsshd` 徽标从 `bolt.horizontal.circle.fill` 替换为 `bolt.circle.fill`，消除断开连接歧义。
+
+---
 ## [2.4.10] - 2026-12-07
 
 ### Fixed

@@ -368,18 +368,22 @@ struct MacSSHTests {
         )
         #expect(liveSnapshot == LocalProcessSnapshot(processName: "vim", isAlive: true))
 
-        // Daemon bridge delegates foreground name to macsshd lookup
+        // Daemon bridge wrapped by /usr/bin/login delegates foreground name to macsshd
+        // without descending into a shared macsshd child belonging to another tab
         let daemonProcs: [LocalProcessMonitor.ProcEntry] = [
-            .init(pid: 300, ppid: 1, start: 100.0, name: "macssh-cli")
+            .init(pid: 299, ppid: 1, start: 99.0, name: "login"),
+            .init(pid: 300, ppid: 299, start: 100.0, name: "-macssh-cli"),
+            .init(pid: 301, ppid: 300, start: 101.0, name: "macsshd"),
+            .init(pid: 302, ppid: 301, start: 102.0, name: "other-tab-vim")
         ]
         let daemonSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
-            ptyPid: 300,
-            foregroundPid: 300,
+            ptyPid: 299,
+            foregroundPid: 299,
             hasObservedLiveProcess: true,
             procs: daemonProcs,
-            daemonForegroundLookup: { "htop" }
+            daemonForegroundLookup: { "topgrade" }
         )
-        #expect(daemonSnapshot == LocalProcessSnapshot(processName: "htop", isAlive: true))
+        #expect(daemonSnapshot == LocalProcessSnapshot(processName: "topgrade", isAlive: true))
 
         // Nil ptyPid after prior live observation reports exited when daemon session is gone
         let cleanedUpSnapshot = LocalProcessMonitor.resolveProcessSnapshot(
