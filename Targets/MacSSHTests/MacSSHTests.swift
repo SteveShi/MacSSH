@@ -713,4 +713,141 @@ struct MacSSHTests {
         #expect(DaemonClient.installSymlinkAtomically(target: targetB, at: linkURL.path, directory: tmpDir.path) == true)
         #expect((try FileManager.default.destinationOfSymbolicLink(atPath: linkURL.path)) == targetB)
     }
+
+    @Test("monitorScript passes sh -n, runs cleanly on macOS, and Net_Dev awk handles large counters without scientific notation")
+    func testMonitorScriptSyntaxLiveExecutionAndNetDevAwk() throws {
+        func runProcess(_ launchPath: String, arguments: [String], stdin: String) throws -> (status: Int32, stdout: String, stderr: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: launchPath)
+            process.arguments = arguments
+
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardInput = inPipe
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+
+            try process.run()
+            if let data = stdin.data(using: .utf8) {
+                inPipe.fileHandleForWriting.write(data)
+            }
+            try inPipe.fileHandleForWriting.close()
+
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+
+            return (
+                process.terminationStatus,
+                String(data: outData, encoding: .utf8) ?? "",
+                String(data: errData, encoding: .utf8) ?? ""
+            )
+        }
+
+        let script = TerminalSessionViewModel.monitorScript
+
+        // 1. POSIX shell syntax check
+        let syntaxResult = try runProcess("/bin/sh", arguments: ["-n"], stdin: script)
+        #expect(syntaxResult.status == 0)
+        #expect(syntaxResult.stderr.isEmpty)
+
+        // 2. Live execution on local macOS host
+        let liveResult = try runProcess("/bin/sh", arguments: [], stdin: script)
+        #expect(liveResult.status == 0)
+        #expect(liveResult.stderr.isEmpty)
+
+        var prevCpu: (idle: UInt64, total: UInt64)? = nil
+        var prevNet: (rx: UInt64, tx: UInt64)? = nil
+        let metrics = TerminalSessionViewModel.parseMetricsOutput(
+            liveResult.stdout,
+            timeInterval: 3.0,
+            prevCpu: &prevCpu,
+            prevNet: &prevNet
+        )
+        #expect(metrics.diskTotalBytes > 0)
+        #expect(metrics.memoryTotalBytes > 0)
+        #expect(metrics.cpuCores > 0)
+        #expect(metrics.cpuModel != "Unknown")
+
+        // 3. Extract Net_Dev awk program from monitorScript and test against /proc/net/dev-style input
+        let netLine = try #require(
+            script.components(separatedBy: .newlines).first(where: { $0.contains("Net_Dev: $(tail -n +3") })
+        )
+        let awkPrefix = "awk '"
+        let awkSuffix = "')"
+        let prefixRange = try #require(netLine.range(of: awkPrefix))
+        let suffixRange = try #require(netLine.range(of: awkSuffix, options: .backwards))
+        let awkProgram = String(netLine[prefixRange.upperBound..<suffixRange.lowerBound])
+
+        let procNetDevSample = """
+        Inter-|   Receive                                                |  Transmit
+         face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+            lo: 1234567     100    0    0    0     0          0         0  1234567     100    0    0    0     0       0          0
+          eth0:987654321012   1000    0    0    0     0          0         0 123456789012   2000    0    0    0     0       0          0
+         wlan0:      1000      10    0    0    0     0          0         0       2000      20    0    0    0     0       0          0
+        """
+        let awkResult = try runProcess("/bin/sh", arguments: ["-c", "tail -n +3 | awk '\(awkProgram)'"], stdin: procNetDevSample)
+        #expect(awkResult.status == 0)
+        #expect(awkResult.stderr.isEmpty)
+        #expect(awkResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "987654322012 123456791012")
+    }
+
+    @Test("resolveCPUModel decodes ARM64 SoC and MIDR cores while filtering generic/numeric noise")
+    func testResolveARM64CPUAndSoCModels() {
+        var prevCpu: (idle: UInt64, total: UInt64)? = nil
+        var prevNet: (rx: UInt64, tx: UInt64)? = nil
+
+        // Raspberry Pi 3B+ with lscpu core name + DT compatible + ARM ID
+        let rpi3Output = """
+        CPU_ARM_IDs: 0x41:0xd03
+        CPU_DT_Compat: raspberrypi,3-model-b-plus;brcm,bcm2837;
+        CPU_Model: Cortex-A53
+        """
+        let rpi3 = TerminalSessionViewModel.parseMetricsOutput(rpi3Output, timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(rpi3.cpuModel == "Broadcom BCM2837 · Cortex-A53")
+
+        // Raspberry Pi 5 without lscpu
+        let rpi5Output = """
+        CPU_ARM_IDs: 0x41:0xd0b
+        CPU_DT_Compat: raspberrypi,5-model-b;brcm,bcm2712;
+        CPU_Model:
+        """
+        let rpi5 = TerminalSessionViewModel.parseMetricsOutput(rpi5Output, timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(rpi5.cpuModel == "Broadcom BCM2712 · Cortex-A76")
+
+        // Rockchip RK3588 big.LITTLE without lscpu
+        let rk3588Output = """
+        CPU_ARM_IDs: 0x41:0xd05 0x41:0xd0b
+        CPU_DT_Compat: xunlong,orangepi-5-plus;rockchip,rk3588;
+        CPU_Model:
+        """
+        let rk3588 = TerminalSessionViewModel.parseMetricsOutput(rk3588Output, timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(rk3588.cpuModel == "Rockchip RK3588 · Cortex-A55 / Cortex-A76")
+
+        // Cloud ARM64 VM (lscpu core only, no DT/SoC)
+        let vmOutput = """
+        CPU_Model: Neoverse-N1
+        """
+        let vm = TerminalSessionViewModel.parseMetricsOutput(vmOutput, timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(vm.cpuModel == "Neoverse-N1")
+
+        // CPU_SoC_ID filtering: jep106 and hex/numeric rejected; readable ID accepted
+        #expect(TerminalSessionViewModel.resolveCPUModel(from: ["CPU_SoC_ID": "jep106:0070:0012"]) == nil)
+        #expect(TerminalSessionViewModel.resolveCPUModel(from: ["CPU_SoC_ID": "a020d3"]) == nil)
+        #expect(TerminalSessionViewModel.resolveCPUModel(from: ["CPU_SoC_ID": "415"]) == nil)
+        #expect(TerminalSessionViewModel.resolveCPUModel(from: ["CPU_SoC_ID": "BCM2711"]) == "BCM2711")
+
+        // Generic DT skipped; CPU_Board fallback used when no core/SoC is found
+        let boardFallback = TerminalSessionViewModel.resolveCPUModel(from: [
+            "CPU_DT_Compat": "linux,dummy-virt;",
+            "CPU_Board": "QEMU Virtual Machine",
+            "CPU_Model": ""
+        ])
+        #expect(boardFallback == "QEMU Virtual Machine")
+
+        // Empty CPU_Model with no fallback fields remains "Unknown"
+        let emptyMetrics = TerminalSessionViewModel.parseMetricsOutput("CPU_Model:\n", timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(emptyMetrics.cpuModel == "Unknown")
+    }
 }

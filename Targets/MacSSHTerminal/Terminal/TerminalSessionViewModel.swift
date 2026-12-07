@@ -51,7 +51,7 @@ final class TerminalSessionViewModel {
 
     private static let monitorLogger = Logger(subsystem: "com.steveshi.macssh", category: "TerminalMonitor")
 
-    private let monitorScript = """
+    nonisolated static let monitorScript = #"""
     LC_ALL=C
     export LC_ALL
     OS_NAME=$([ -f /etc/os-release ] && ( . /etc/os-release && echo "$PRETTY_NAME" ) || uname -s)
@@ -60,7 +60,7 @@ final class TerminalSessionViewModel {
     if [ -f /proc/uptime ]; then
         echo "Uptime: $(cut -d. -f1 /proc/uptime)"
     elif sysctl -n kern.boottime >/dev/null 2>&1; then
-        BOOT_SEC=$(sysctl -n kern.boottime | sed -n 's/.*sec = \\([0-9]*\\).*/\\1/p')
+        BOOT_SEC=$(sysctl -n kern.boottime | sed -n 's/.*sec = \([0-9]*\).*/\1/p')
         NOW_SEC=$(date +%s)
         if [ -n "$BOOT_SEC" ] && [ "$NOW_SEC" -ge "$BOOT_SEC" ] 2>/dev/null; then
             echo "Uptime: $((NOW_SEC - BOOT_SEC))"
@@ -71,7 +71,34 @@ final class TerminalSessionViewModel {
         echo "Uptime: 0"
     fi
     if [ -f /proc/cpuinfo ]; then
-        CPU_BRAND=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+        CPU_BRAND=$(grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo | cut -d: -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        if [ -z "$CPU_BRAND" ]; then
+            if command -v lscpu >/dev/null 2>&1; then
+                CPU_BRAND=$(lscpu 2>/dev/null | awk '/^Model name[ \t]*:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+$/, ""); if ($0 != "" && $0 != "-" && tolower($0) != "unknown" && !seen[$0]++) out = (out ? out " / " : "") $0 } END { print out }')
+            fi
+            CPU_ARM_IDS=$(awk '/^CPU implementer[ \t]*:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+$/, ""); impl = $0 } /^CPU part[ \t]*:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t]+$/, ""); if (impl != "" && $0 != "") { k = impl ":" $0; if (!seen[k]++) out = (out ? out " " : "") k } } END { print out }' /proc/cpuinfo)
+            [ -n "$CPU_ARM_IDS" ] && echo "CPU_ARM_IDs: ${CPU_ARM_IDS}"
+            if [ -r /proc/device-tree/compatible ]; then
+                CPU_DT_COMPAT=$(tr '\000' ';' < /proc/device-tree/compatible 2>/dev/null)
+            elif [ -r /sys/firmware/devicetree/base/compatible ]; then
+                CPU_DT_COMPAT=$(tr '\000' ';' < /sys/firmware/devicetree/base/compatible 2>/dev/null)
+            fi
+            [ -n "$CPU_DT_COMPAT" ] && echo "CPU_DT_Compat: ${CPU_DT_COMPAT}"
+            if [ -r /sys/devices/soc0/soc_id ]; then
+                CPU_SOC_ID=$(tr -d '\000\r\n' < /sys/devices/soc0/soc_id 2>/dev/null)
+                [ -n "$CPU_SOC_ID" ] && echo "CPU_SoC_ID: ${CPU_SOC_ID}"
+            fi
+            CPU_HW=$(grep -m1 '^Hardware[[:space:]]*:' /proc/cpuinfo | cut -d: -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            [ -n "$CPU_HW" ] && echo "CPU_Hardware: ${CPU_HW}"
+            if [ -r /proc/device-tree/model ]; then
+                CPU_BOARD=$(tr -d '\000\r\n' < /proc/device-tree/model 2>/dev/null)
+            elif [ -r /sys/firmware/devicetree/base/model ]; then
+                CPU_BOARD=$(tr -d '\000\r\n' < /sys/firmware/devicetree/base/model 2>/dev/null)
+            else
+                CPU_BOARD=$(grep -m1 '^Model[[:space:]]*:' /proc/cpuinfo | cut -d: -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            fi
+            [ -n "$CPU_BOARD" ] && echo "CPU_Board: ${CPU_BOARD}"
+        fi
     else
         CPU_BRAND=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)
     fi
@@ -90,9 +117,9 @@ final class TerminalSessionViewModel {
         MEM_SIZE=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
         PAGE_SIZE=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)
         VM_OUT=$(vm_stat)
-        PAGES_FREE=$(echo "$VM_OUT" | awk '/Pages free:/ {gsub("\\.","",$3); print $3}')
-        PAGES_INACTIVE=$(echo "$VM_OUT" | awk '/Pages inactive:/ {gsub("\\.","",$3); print $3}')
-        PAGES_SPEC=$(echo "$VM_OUT" | awk '/Pages speculative:/ {gsub("\\.","",$3); print $3}')
+        PAGES_FREE=$(echo "$VM_OUT" | awk '/Pages free:/ {gsub(/\./,"",$3); print $3}')
+        PAGES_INACTIVE=$(echo "$VM_OUT" | awk '/Pages inactive:/ {gsub(/\./,"",$3); print $3}')
+        PAGES_SPEC=$(echo "$VM_OUT" | awk '/Pages speculative:/ {gsub(/\./,"",$3); print $3}')
         AVAIL_PAGES=$(( ${PAGES_FREE:-0} + ${PAGES_INACTIVE:-0} + ${PAGES_SPEC:-0} ))
         echo "Mem_Total: $((MEM_SIZE / 1024))"
         echo "Mem_Free: $(( (${PAGES_FREE:-0} * PAGE_SIZE) / 1024 ))"
@@ -124,7 +151,7 @@ final class TerminalSessionViewModel {
     else
         echo "Processes: 0"
     fi
-    echo "Disk: $(df -Pk / 2>/dev/null | tail -n 1 | awk '{printf "%.0f %.0f\n", $2*1024, $3*1024}')"
+    echo "Disk: $({ df -Pk / 2>/dev/null || df -k / 2>/dev/null; } | tail -n 1 | awk 'NF >= 5 {printf "%.0f %.0f\n", $(NF-4)*1024, $(NF-3)*1024}')"
     if [ -f /proc/net/dev ]; then
         echo "Net_Dev: $(tail -n +3 /proc/net/dev | awk '{ sub(/^[ \t]+/, ""); split($0, a, /[: \t]+/); if (a[1] != "" && a[1] != "lo") { rx += a[2]; tx += a[10] } } END { printf "%.0f %.0f\n", rx+0, tx+0 }')"
     else
@@ -136,7 +163,7 @@ final class TerminalSessionViewModel {
         CPU_P=$(ps -A -o %cpu 2>/dev/null | awk '{s+=$1} END {print s+0}')
         echo "CPU_Fallback: ${CPU_P:-0}"
     fi
-    """
+    """#
 
     init(connection: SSHConnection) {
         self.connection = connection
@@ -368,7 +395,7 @@ final class TerminalSessionViewModel {
             while !Task.isCancelled {
                 let params: (activeSession: SSHSession, script: String)? = {
                     guard let self, self.isMonitoringVisible, self.status == .connected else { return nil }
-                    return (self.session, self.monitorScript)
+                    return (self.session, Self.monitorScript)
                 }()
 
                 guard let (activeSession, script) = params else { break }
@@ -418,7 +445,7 @@ final class TerminalSessionViewModel {
         forceRefreshTaskHolder.task = Task { [weak self] in
             guard let self else { return }
             do {
-                let output = try await self.session.executeCommand(self.monitorScript)
+                let output = try await self.session.executeCommand(Self.monitorScript)
                 guard !Task.isCancelled else { return }
                 let now = Date()
                 let interval = max(0.1, now.timeIntervalSince(self.lastPollTime))
@@ -471,8 +498,8 @@ final class TerminalSessionViewModel {
             newMetrics.uptimeSeconds = Int(uptimeStr.trimmingCharacters(in: .decimalDigits.inverted)) ?? 0
         }
 
-        if let cpuModel = parsedValues["CPU_Model"], !cpuModel.isEmpty {
-            newMetrics.cpuModel = cpuModel
+        if let resolvedCPU = Self.resolveCPUModel(from: parsedValues) {
+            newMetrics.cpuModel = resolvedCPU
         }
 
         if let cpuCoresStr = parsedValues["CPU_Cores"], let cores = Int(cpuCoresStr), cores > 0 {
@@ -651,6 +678,219 @@ final class TerminalSessionViewModel {
             }
         }
     }
+
+    // MARK: - CPU / SoC Resolution
+
+    nonisolated static func resolveCPUModel(from parsedValues: [String: String]) -> String? {
+        let coreName = cleanedMetricValue(parsedValues["CPU_Model"])
+            ?? decodeARMCoreNames(from: parsedValues["CPU_ARM_IDs"])
+        let socName = resolveSoCName(from: parsedValues)
+
+        if let socName, let coreName {
+            let lowerSoC = socName.lowercased()
+            let lowerCore = coreName.lowercased()
+            if lowerSoC.contains(lowerCore) {
+                return socName
+            }
+            if lowerCore.contains(lowerSoC) {
+                return coreName
+            }
+            return "\(socName) · \(coreName)"
+        }
+        return coreName ?? socName ?? cleanedMetricValue(parsedValues["CPU_Board"])
+    }
+
+    private nonisolated static func cleanedMetricValue(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "-", trimmed.lowercased() != "unknown" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private nonisolated static func resolveSoCName(from parsedValues: [String: String]) -> String? {
+        if let dtCompat = parsedValues["CPU_DT_Compat"], !dtCompat.isEmpty {
+            for rawEntry in dtCompat.split(separator: ";").reversed() {
+                let entry = rawEntry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !entry.isEmpty,
+                      entry != "virt",
+                      entry != "acpi",
+                      !entry.contains("dummy-virt"),
+                      !entry.contains("arm-platform"),
+                      !entry.contains("simple-bus"),
+                      !entry.contains("generic"),
+                      !entry.contains("qemu") else {
+                    continue
+                }
+                let pair = entry.split(separator: ",", maxSplits: 1)
+                guard pair.count == 2 else { continue }
+                let vendor = String(pair[0])
+                let chip = String(pair[1])
+                guard !chip.isEmpty else { continue }
+                if let formatted = formatVendorChip(vendor: vendor, chip: chip) {
+                    return formatted
+                }
+            }
+        }
+
+        if let socID = cleanedMetricValue(parsedValues["CPU_SoC_ID"]) {
+            let lower = socID.lowercased()
+            let hexBody = lower.hasPrefix("0x") ? String(lower.dropFirst(2)) : lower
+            let isHexOrNumeric = !hexBody.isEmpty && hexBody.allSatisfy { $0.isHexDigit }
+            if !lower.hasPrefix("jep106:"), !isHexOrNumeric {
+                return socID
+            }
+        }
+
+        return cleanedMetricValue(parsedValues["CPU_Hardware"])
+    }
+
+    private nonisolated static func formatVendorChip(vendor: String, chip: String) -> String? {
+        switch vendor {
+        case "brcm":
+            return "Broadcom \(chip.uppercased())"
+        case "rockchip":
+            return "Rockchip \(chip.uppercased())"
+        case "allwinner":
+            let cleaned = stripSunxiPrefix(chip)
+            return "Allwinner \(cleaned.uppercased())"
+        case "amlogic":
+            return "Amlogic \(chip.uppercased())"
+        case "nvidia":
+            return "NVIDIA \(chip.prefix(1).uppercased())\(chip.dropFirst())"
+        case "qcom":
+            return "Qualcomm \(chip.uppercased())"
+        case "mediatek":
+            return "MediaTek \(chip.uppercased())"
+        case "apple":
+            return "Apple \(chip.uppercased())"
+        case "fsl", "nxp":
+            return "NXP \(chip.uppercased())"
+        case "samsung":
+            return "Samsung \(chip.uppercased())"
+        case "ti":
+            return "TI \(chip.uppercased())"
+        case "marvell":
+            return "Marvell \(chip.uppercased())"
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static func stripSunxiPrefix(_ chip: String) -> String {
+        guard chip.hasPrefix("sun"), let iIndex = chip.firstIndex(of: "i") else {
+            return chip
+        }
+        let digits = chip[chip.index(chip.startIndex, offsetBy: 3)..<iIndex]
+        let afterI = chip.index(after: iIndex)
+        guard !digits.isEmpty,
+              digits.allSatisfy(\.isNumber),
+              afterI < chip.endIndex,
+              chip[afterI] == "-" else {
+            return chip
+        }
+        return String(chip[chip.index(after: afterI)...])
+    }
+
+    private nonisolated static func decodeARMCoreNames(from rawIDs: String?) -> String? {
+        guard let rawIDs else { return nil }
+        var names: [String] = []
+        var seen = Set<String>()
+        for token in rawIDs.split(whereSeparator: \.isWhitespace) {
+            let parts = token.lowercased().split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            guard let name = armCoreName(implementer: String(parts[0]), part: String(parts[1])),
+                  seen.insert(name).inserted else {
+                continue
+            }
+            names.append(name)
+        }
+        return names.isEmpty ? nil : names.joined(separator: " / ")
+    }
+
+    private nonisolated static func armCoreName(implementer: String, part: String) -> String? {
+        switch implementer {
+        case "0x41":
+            return armLtdPartNames[part]
+        case "0x42":
+            switch part {
+            case "0x100": return "Broadcom Brahma-B53"
+            case "0x516": return "Broadcom Vulcan"
+            default: return nil
+            }
+        case "0x43":
+            switch part {
+            case "0x0a1": return "Cavium ThunderX"
+            case "0x0af": return "Cavium ThunderX2"
+            case "0x0b8": return "Marvell ThunderX3"
+            default: return nil
+            }
+        case "0x46":
+            return part == "0x001" ? "Fujitsu A64FX" : nil
+        case "0x48":
+            return part == "0xd01" ? "HiSilicon Kunpeng 920" : nil
+        case "0x51":
+            switch part {
+            case "0x001": return "Qualcomm Oryon"
+            case "0x800", "0xc00": return "Qualcomm Falkor"
+            default: return nil
+            }
+        case "0x61":
+            switch part {
+            case "0x022", "0x023": return "Apple M1"
+            case "0x024", "0x025": return "Apple M1 Pro"
+            case "0x028", "0x029": return "Apple M1 Max"
+            case "0x032", "0x033": return "Apple M2"
+            case "0x034", "0x035": return "Apple M2 Pro"
+            case "0x038", "0x039": return "Apple M2 Max"
+            default: return "Apple Silicon"
+            }
+        case "0xc0":
+            switch part {
+            case "0xac3": return "Ampere-1"
+            case "0xac4": return "Ampere-1A"
+            default: return "Ampere"
+            }
+        default:
+            return nil
+        }
+    }
+
+    private nonisolated static let armLtdPartNames: [String: String] = [
+        "0xd03": "Cortex-A53",
+        "0xd04": "Cortex-A35",
+        "0xd05": "Cortex-A55",
+        "0xd06": "Cortex-A65",
+        "0xd07": "Cortex-A57",
+        "0xd08": "Cortex-A72",
+        "0xd09": "Cortex-A73",
+        "0xd0a": "Cortex-A75",
+        "0xd0b": "Cortex-A76",
+        "0xd0c": "Neoverse-N1",
+        "0xd0d": "Cortex-A77",
+        "0xd0e": "Cortex-A76AE",
+        "0xd40": "Neoverse-V1",
+        "0xd41": "Cortex-A78",
+        "0xd42": "Cortex-A78AE",
+        "0xd44": "Cortex-X1",
+        "0xd46": "Cortex-A510",
+        "0xd47": "Cortex-A710",
+        "0xd48": "Cortex-X2",
+        "0xd49": "Neoverse-N2",
+        "0xd4a": "Neoverse-E1",
+        "0xd4b": "Cortex-A78C",
+        "0xd4d": "Cortex-A715",
+        "0xd4e": "Cortex-X3",
+        "0xd4f": "Neoverse-V2",
+        "0xd80": "Cortex-A520",
+        "0xd81": "Cortex-A720",
+        "0xd82": "Cortex-X4",
+        "0xd84": "Neoverse-V3",
+        "0xd85": "Cortex-X925",
+        "0xd87": "Cortex-A725",
+        "0xd8e": "Neoverse-N3"
+    ]
 }
 
 final class TaskHolder: @unchecked Sendable {

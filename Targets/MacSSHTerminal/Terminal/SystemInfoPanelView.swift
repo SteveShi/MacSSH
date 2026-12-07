@@ -91,10 +91,21 @@ struct SystemInfoPanelView: View {
                 // 2. 磁盘 / (Disk)
                 let diskTotalGB = metrics.diskTotalBytes / 1024 / 1024 / 1024
                 let diskUsedGB = metrics.diskUsedBytes / 1024 / 1024 / 1024
+                let diskTotalMB = metrics.diskTotalBytes / 1024 / 1024
+                let diskUsedMB = metrics.diskUsedBytes / 1024 / 1024
+                let diskValueText: String = {
+                    if diskTotalGB > 0 {
+                        return "\(diskUsedGB)G/\(diskTotalGB)G"
+                    } else if metrics.diskTotalBytes > 0 {
+                        return "\(diskUsedMB)M/\(diskTotalMB)M"
+                    } else {
+                        return "—"
+                    }
+                }()
                 let diskPct = metrics.diskTotalBytes > 0 ? Double(metrics.diskUsedBytes) / Double(metrics.diskTotalBytes) : 0.0
                 MetricProgressRow(
                     title: String(localized: "磁盘 /"),
-                    valueText: diskTotalGB > 0 ? "\(diskUsedGB)G/\(diskTotalGB)G" : "—",
+                    valueText: diskValueText,
                     statusText: String(format: "%.0f%%", diskPct * 100),
                     percent: diskPct,
                     statusColor: Color(red: 0.2, green: 0.85, blue: 0.4)

@@ -1,3 +1,17 @@
+## [2.4.13] - 2026-12-07
+
+### Fixed
+- **Disk & Linux Network Metrics**: Converted `TerminalSessionViewModel.monitorScript` to a raw multiline string literal (`#"""..."""#`) to preserve `awk` `printf` `\n` and `\t` escapes, restoring root disk usage (`df -Pk /` with `df -k /` fallback) and Linux `/proc/net/dev` throughput, with `M` unit formatting for sub-1 GiB root filesystems in `SystemInfoPanelView`.
+- **ARM64 Linux SoC & CPU Identification**: Added ARM64 probes (`lscpu`, `/proc/cpuinfo` `CPU implementer`/`CPU part`/`Hardware`, `/proc/device-tree/compatible` & `model`, `/sys/devices/soc0/soc_id`) and `resolveCPUModel(from:)` decoding for ARM/Apple/Ampere/Qualcomm/Broadcom/Rockchip/Allwinner/Amlogic/NVIDIA/MediaTek SoCs and cores (e.g. `Broadcom BCM2837 · Cortex-A53`, `Rockchip RK3588 · Cortex-A55 / Cortex-A76`), replacing `Unknown` on ARM64 Linux hosts.
+
+---
+
+### Chinese
+### 修复
+- **磁盘与 Linux 网络监控采集**：将 `TerminalSessionViewModel.monitorScript` 改为原始多行字符串（`#"""..."""#`），保留 `awk` `printf` 中的 `\n` 与 `\t` 转义，恢复根分区磁盘容量（`df -Pk /` 与 `df -k /` 兜底）及 Linux `/proc/net/dev` 网络速率采集；`SystemInfoPanelView` 补充小于 1 GiB 根分区的 `M` 单位展示。
+- **ARM64 Linux SoC 与 CPU 型号识别**：补充 `lscpu`、`/proc/cpuinfo`（`CPU implementer`/`CPU part`、`Hardware`）、Device Tree（`compatible`/`model`）及 `/sys/devices/soc0/soc_id` 采集逻辑，新增 `resolveCPUModel(from:)` 解码常见 ARM64 SoC 与核心组合（如 `Broadcom BCM2837 · Cortex-A53`、`Rockchip RK3588 · Cortex-A55 / Cortex-A76`），修复 ARM64 主机 CPU 显示 `Unknown` 的缺陷。
+
+---
 ## [2.4.12] - 2026-12-07
 
 ### Security
