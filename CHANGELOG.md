@@ -8,7 +8,7 @@
 - **Localization & Release Hygiene**: Completed missing `Localizable.xcstrings` translations, added `zh-Hans` alert localization in `MactermKit`, removed unreferenced third-party caches/legacy scripts, and aligned CI release workflows and invariant checks.
 
 ### Changed
-- Bumped dependencies to `SSH2Kit` `1.3.34` and `MactermKit` `1.0.40`.
+- Bumped dependencies to `SSH2Kit` `1.3.34`, `MactermKit` `1.0.40`, and `Sparkle` `2.10.1`.
 
 ---
 
@@ -21,7 +21,7 @@
 - **本地化与工程清理**：补全 `Localizable.xcstrings` 缺失译文并在 `MactermKit` 增加 `zh-Hans` 提示语；清理废弃脚本与冗余缓存，完善 CI 发布与测试校验链路。
 
 ### 变更
-- 升级依赖 `SSH2Kit` 至 `1.3.34`，`MactermKit` 至 `1.0.40`。
+- 升级依赖 `SSH2Kit` 至 `1.3.34`，`MactermKit` 至 `1.0.40`，`Sparkle` 至 `2.10.1`。
 
 ---
 ## [2.4.11] - 2026-12-07

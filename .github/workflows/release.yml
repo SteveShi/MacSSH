@@ -178,17 +178,11 @@ jobs:
       - name: Generate Sparkle Appcast
         env:
           SPARKLE_SECRET: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          SPARKLE_VERSION="2.7.0"
+          SPARKLE_VERSION="2.10.1"
           ASSET_NAME="Sparkle-${SPARKLE_VERSION}.tar.xz"
-          EXPECTED_DIGEST=$(gh api "repos/sparkle-project/Sparkle/releases/tags/${SPARKLE_VERSION}" \
-            --jq ".assets[] | select(.name == \"${ASSET_NAME}\") | .digest" | sed 's/^sha256://')
-          if [ -z "$EXPECTED_DIGEST" ] || [ "$EXPECTED_DIGEST" = "null" ]; then
-            echo "ERROR: Could not resolve SHA-256 digest for ${ASSET_NAME}."
-            exit 1
-          fi
+          EXPECTED_DIGEST="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 
           curl -fsSL -H "User-Agent: curl" -o Sparkle.tar.xz \
             "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/${ASSET_NAME}"

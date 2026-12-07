@@ -3,7 +3,7 @@ import ProjectDescription
 let project = Project(
     name: "MacSSH",
     packages: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.0.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
         .package(url: "https://github.com/SteveShi/MactermKit.git", from: "1.0.40"),
         .package(url: "https://github.com/SteveShi/SSH2Kit.git", from: "1.3.34")
     ],
