@@ -6,7 +6,6 @@ struct SystemInfoPanelView: View {
     let connection: SSHConnection
     let metrics: SystemMetrics
     let status: TerminalSessionViewModel.Status
-    let lastErrorMessage: String
     var onRefresh: @MainActor () -> Void
 
     var body: some View {
@@ -140,13 +139,13 @@ struct SystemInfoPanelView: View {
                 // 6. Network & Processes footer row
                 HStack(alignment: .center) {
                     HStack(spacing: 8) {
-                        Text(String(localized: "网络"))
+                        Text(String(localized: "Network"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text("↓ \(formatBytes(UInt64(metrics.networkRxSpeedBytes)))/s")
+                        Text("↓ \(formatBytes(clampedByteSpeed(metrics.networkRxSpeedBytes)))/s")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Color(red: 0.2, green: 0.85, blue: 0.4))
-                        Text("↑ \(formatBytes(UInt64(metrics.networkTxSpeedBytes)))/s")
+                        Text("↑ \(formatBytes(clampedByteSpeed(metrics.networkTxSpeedBytes)))/s")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Color(red: 0.3, green: 0.65, blue: 1.0))
                     }
@@ -154,7 +153,7 @@ struct SystemInfoPanelView: View {
                     Spacer()
 
                     HStack(spacing: 4) {
-                        Text(String(localized: "进程"))
+                        Text(String(localized: "Processes"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Text("\(metrics.processCount)")
@@ -284,8 +283,13 @@ struct SystemInfoPanelView: View {
         )
     }
 
+    private func clampedByteSpeed(_ speed: Double) -> UInt64 {
+        guard speed.isFinite, speed > 0 else { return 0 }
+        return UInt64(min(speed, Double(Int64.max)))
+    }
+
     private func formatBytes(_ bytes: UInt64) -> String {
-        SystemInfoFormatters.byteFormatter.string(fromByteCount: Int64(bytes))
+        SystemInfoFormatters.byteFormatter.string(fromByteCount: Int64(clamping: bytes))
     }
 
     private func formatUptime(_ seconds: Int) -> String {

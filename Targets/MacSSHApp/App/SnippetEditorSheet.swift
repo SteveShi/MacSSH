@@ -1,5 +1,4 @@
 import SwiftUI
-import SSH2Kit
 
 struct SnippetEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -58,12 +57,18 @@ struct SnippetEditorSheet: View {
                 Spacer()
 
                 Button(String(localized: "Save")) {
-                    onSave(snippet)
+                    var trimmed = snippet
+                    trimmed.title = snippet.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    trimmed.category = snippet.category.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onSave(trimmed)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(snippet.title.trimmingCharacters(in: .whitespaces).isEmpty || snippet.command.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(
+                    snippet.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    snippet.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
             }
             .padding(.top, 8)
         }

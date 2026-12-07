@@ -78,9 +78,10 @@ struct EncryptionHelper {
         }.value
     }
 
-    static func decrypt(encryptedText: String, password: String) throws -> String {
-        if encryptedText.hasPrefix(v2Prefix) {
-            guard let payload = Data(base64Encoded: String(encryptedText.dropFirst(v2Prefix.count))),
+    static func decrypt(encryptedText: String, password: String, allowLegacyV1: Bool = false) throws -> String {
+        let trimmedText = encryptedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedText.hasPrefix(v2Prefix) {
+            guard let payload = Data(base64Encoded: String(trimmedText.dropFirst(v2Prefix.count))),
                   payload.count > saltLength else {
                 throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid base64 payload")])
             }
@@ -95,11 +96,14 @@ struct EncryptionHelper {
             return decryptedString
         }
 
-        guard encryptedText.hasPrefix(legacyPrefix) else {
+        guard trimmedText.hasPrefix(legacyPrefix) else {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Not encrypted or invalid prefix")])
         }
+        guard allowLegacyV1 else {
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Legacy v1 encrypted sync format is disabled. Re-upload encrypted data using a current client.")])
+        }
         // Legacy payload (single SHA-256 round, static salt).
-        let base64Part = String(encryptedText.dropFirst(legacyPrefix.count))
+        let base64Part = String(trimmedText.dropFirst(legacyPrefix.count))
         guard let combinedData = Data(base64Encoded: base64Part) else {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid base64 payload")])
         }
@@ -177,9 +181,10 @@ enum GistSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Gist URL")])
         }
 
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
 
@@ -219,9 +224,10 @@ enum GistSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Gist URL")])
         }
 
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
 
@@ -236,10 +242,14 @@ enum GistSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "connections.json file not found in Gist")])
         }
 
-        if file.truncated == true, let rawURLString = file.raw_url, let rawURL = URL(string: rawURLString),
-           rawURL.scheme?.lowercased() == "https",
-           let host = rawURL.host?.lowercased(),
-           (host == "gist.githubusercontent.com" || host == "raw.githubusercontent.com") {
+        if file.truncated == true {
+            guard let rawURLString = file.raw_url,
+                  let rawURL = URL(string: rawURLString),
+                  rawURL.scheme?.lowercased() == "https",
+                  let host = rawURL.host?.lowercased(),
+                  (host == "gist.githubusercontent.com" || host == "raw.githubusercontent.com") else {
+                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Gist content is truncated and missing a valid raw download URL")])
+            }
             var rawReq = URLRequest(url: rawURL)
             rawReq.httpMethod = "GET"
             rawReq.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
@@ -281,9 +291,10 @@ enum DropboxSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Dropbox URL")])
         }
 
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         
         let apiArg: [String: Any] = [
@@ -313,9 +324,10 @@ enum DropboxSyncService {
             throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Dropbox URL")])
         }
 
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
         
         let apiArg: [String: Any] = [
             "path": "/connections.json"

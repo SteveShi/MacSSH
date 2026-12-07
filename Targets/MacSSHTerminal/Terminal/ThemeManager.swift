@@ -154,7 +154,7 @@ public final class ThemeManager {
             ]
         }
 
-        self.themes = loaded.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedSame ? false : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        self.themes = loaded.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     public func theme(named name: String) -> TerminalThemeItem? {
@@ -189,16 +189,21 @@ public final class ThemeManager {
         ensureDirectoryExists()
         let filename = sourceURL.lastPathComponent
         let destURL = customThemesDirectory.appendingPathComponent(filename)
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
+        if sourceURL.standardizedFileURL != destURL.standardizedFileURL {
+            let tempURL = customThemesDirectory.appendingPathComponent(".\(UUID().uuidString)-\(filename)")
+            try FileManager.default.copyItem(at: sourceURL, to: tempURL)
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                _ = try FileManager.default.replaceItemAt(destURL, withItemAt: tempURL)
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: destURL)
+            }
         }
-        try FileManager.default.copyItem(at: sourceURL, to: destURL)
 
         loadAllThemes()
         return theme(named: parsed.name) ?? parsed
     }
 
-    private func parseThemeFile(from fileURL: URL) throws -> TerminalThemeItem {
+    func parseThemeFile(from fileURL: URL) throws -> TerminalThemeItem {
         let ext = fileURL.pathExtension.lowercased()
         if ext == "itermcolors" {
             return try parseITermColors(from: fileURL)
@@ -221,26 +226,66 @@ public final class ThemeManager {
         var selBg: String? = nil
         var selFg: String? = nil
         var palette: [Int: String] = [:]
+        var foundThemeKey = false
+
+        func stripQuotesAndInlineComment(_ raw: String) -> String {
+            var s = raw.trimmingCharacters(in: .whitespaces)
+            if let first = s.first, first == "\"" || first == "'" {
+                let afterQuote = s.index(after: s.startIndex)
+                if let closing = s[afterQuote...].firstIndex(of: first) {
+                    s = String(s[afterQuote..<closing])
+                }
+            } else if let commentIdx = s.firstIndex(where: { $0 == " " || $0 == "\t" }) {
+                let tail = s[commentIdx...].trimmingCharacters(in: .whitespaces)
+                if tail.hasPrefix("#") {
+                    s = String(s[..<commentIdx])
+                }
+            }
+            return s.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        }
 
         for line in content.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             guard let eqIdx = trimmed.firstIndex(of: "=") else { continue }
             let key = trimmed[..<eqIdx].trimmingCharacters(in: .whitespaces)
-            let val = trimmed[trimmed.index(after: eqIdx)...].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            let rawVal = String(trimmed[trimmed.index(after: eqIdx)...])
 
-            if key == "background" { bg = val }
-            else if key == "foreground" { fg = val }
-            else if key == "cursor-color" { cursor = val }
-            else if key == "cursor-text" { cursorTxt = val }
-            else if key == "selection-background" { selBg = val }
-            else if key == "selection-foreground" { selFg = val }
-            else if key.hasPrefix("palette") {
-                let parts = val.components(separatedBy: "=")
-                if parts.count == 2, let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)) {
-                    palette[idx] = parts[1].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            if key == "palette" {
+                let parts = rawVal.split(separator: "=", maxSplits: 1)
+                if parts.count == 2,
+                   let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)),
+                   (0...255).contains(idx) {
+                    let hex = stripQuotesAndInlineComment(String(parts[1]))
+                    if hex.count == 6, hex.allSatisfy({ $0.isHexDigit }) {
+                        palette[idx] = hex
+                        foundThemeKey = true
+                    }
+                }
+            } else {
+                let val = stripQuotesAndInlineComment(rawVal)
+                let isValidHex = val.count == 6 && val.allSatisfy { $0.isHexDigit }
+                guard isValidHex else { continue }
+                if key == "background" {
+                    bg = val
+                    foundThemeKey = true
+                } else if key == "foreground" {
+                    fg = val
+                    foundThemeKey = true
+                } else if key == "cursor-color" {
+                    cursor = val
+                } else if key == "cursor-text" {
+                    cursorTxt = val
+                } else if key == "selection-background" {
+                    selBg = val
+                } else if key == "selection-foreground" {
+                    selFg = val
                 }
             }
+        }
+
+        guard foundThemeKey else {
+            throw NSError(domain: "ThemeManager", code: 422, userInfo: [NSLocalizedDescriptionKey: String(localized: "File does not contain valid Ghostty theme colors.")])
         }
 
         let isDark = isColorDark(hex: bg)

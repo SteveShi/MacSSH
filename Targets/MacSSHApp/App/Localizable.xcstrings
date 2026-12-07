@@ -1,59 +1,6 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "": {},
-    "·": {},
-    "[disconnected]": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[disconnected]"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[已断开]"
-          }
-        }
-      }
-    },
-    "[error]": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[error]"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[错误]"
-          }
-        }
-      }
-    },
-    "[send error]": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[send error]"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "[发送错误]"
-          }
-        }
-      }
-    },
     "%.2f / %.2f / %.2f": {
       "extractionState": "stale",
       "localizations": {
@@ -78,6 +25,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@"
+          }
+        }
+      }
+    },
+    "%@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ %2$@"
           }
         }
       }
@@ -135,12 +92,51 @@
         }
       }
     },
-    "%@ %@": {
+    "%@ error": {
       "localizations": {
         "en": {
           "stringUnit": {
-            "state": "new",
-            "value": "%1$@ %2$@"
+            "state": "translated",
+            "value": "%@ error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 错误"
+          }
+        }
+      }
+    },
+    "%@ needs input": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ needs input"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要输入"
+          }
+        }
+      }
+    },
+    "%@/s": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@/秒"
           }
         }
       }
@@ -188,23 +184,6 @@
         }
       }
     },
-    "%@/s": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@/s"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@/秒"
-          }
-        }
-      }
-    },
     "%lld": {
       "localizations": {
         "zh-Hans": {
@@ -225,18 +204,6 @@
         }
       }
     },
-    "© 2026 Steve": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "© 2026 Steve"
-          }
-        }
-      }
-    },
-    "↑ %@/s": {},
-    "↓ %@/s": {},
     "A completely redesigned terminal experience with modern Liquid Glass UI and productivity workflows.": {
       "extractionState": "manual",
       "localizations": {
@@ -264,7 +231,22 @@
         }
       }
     },
-    "Aa": {},
+    "Aa": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aa"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aa"
+          }
+        }
+      }
+    },
     "About": {
       "localizations": {
         "zh-Hans": {
@@ -307,7 +289,6 @@
         }
       }
     },
-    "Add a new terminal tab to get started.": {},
     "Add Connection": {
       "localizations": {
         "en": {
@@ -320,6 +301,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加连接"
+          }
+        }
+      }
+    },
+    "Add a new terminal tab to get started.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a new terminal tab to get started."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建终端标签页以开始使用。"
           }
         }
       }
@@ -341,7 +338,38 @@
         }
       }
     },
-    "All": {},
+    "All": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "App": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用"
+          }
+        }
+      }
+    },
     "App Behavior": {
       "localizations": {
         "zh-Hans": {
@@ -577,6 +605,39 @@
         }
       }
     },
+    "Background Sessions & Instant Replay": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background Sessions & Instant Replay"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台会话与即时屏幕回放"
+          }
+        }
+      }
+    },
+    "Background Tab GPU Resource Release": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background Tab GPU Resource Release"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台标签页 GPU 资源释放"
+          }
+        }
+      }
+    },
     "Backup & Restore": {
       "localizations": {
         "zh-Hans": {
@@ -599,6 +660,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "浏览"
+          }
+        }
+      }
+    },
+    "CPU": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU"
+          }
+        }
+      }
+    },
+    "CPU %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU %@"
           }
         }
       }
@@ -821,7 +914,22 @@
         }
       }
     },
-    "Close Split": {},
+    "Close Split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Split"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭分屏"
+          }
+        }
+      }
+    },
     "Close Tab": {
       "localizations": {
         "en": {
@@ -920,22 +1028,6 @@
         }
       }
     },
-    "Command completed (%@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command completed (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令已完成 (%@)"
-          }
-        }
-      }
-    },
     "Command Failed": {
       "localizations": {
         "en": {
@@ -948,6 +1040,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "命令执行失败"
+          }
+        }
+      }
+    },
+    "Command Line Tool (macssh)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Line Tool (macssh)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令行工具 (macssh)"
+          }
+        }
+      }
+    },
+    "Command completed (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command completed (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令已完成 (%@)"
           }
         }
       }
@@ -968,18 +1092,18 @@
         }
       }
     },
-    "Command Line Tool (macssh)": {
+    "Completed": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Command Line Tool (macssh)"
+            "value": "Completed"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "命令行工具 (macssh)"
+            "value": "已完成"
           }
         }
       }
@@ -1017,6 +1141,16 @@
         }
       }
     },
+    "Configure SFTP file transfer preferences.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置SFTP文件传输首选项。"
+          }
+        }
+      }
+    },
     "Configure cloud synchronization for all your connection configurations.": {
       "localizations": {
         "en": {
@@ -1029,16 +1163,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "为您的所有连接配置设置云端同步。"
-          }
-        }
-      }
-    },
-    "Configure SFTP file transfer preferences.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置SFTP文件传输首选项。"
           }
         }
       }
@@ -1169,6 +1293,16 @@
         }
       }
     },
+    "Connection Settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接设置"
+          }
+        }
+      }
+    },
     "Connection is not open.": {
       "extractionState": "stale",
       "localizations": {
@@ -1180,13 +1314,18 @@
         }
       }
     },
-    "Connection saved": {},
-    "Connection Settings": {
+    "Connection saved": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection saved"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接设置"
+            "value": "连接已保存"
           }
         }
       }
@@ -1202,7 +1341,39 @@
         }
       }
     },
-    "connections.json file not found in Gist": {},
+    "Connections exported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connections exported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接配置已导出"
+          }
+        }
+      }
+    },
+    "Control MacSSH from scripts, Raycast, and terminal via macssh list, capture, send, new, and kill with tmux-compatible key vocabulary.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control MacSSH from scripts, Raycast, and terminal via macssh list, capture, send, new, and kill with tmux-compatible key vocabulary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 macssh list、capture、send、new 与 kill 等命令从脚本、Raycast 及终端轻松编排 MacSSH，兼容 tmux 按键词汇。"
+          }
+        }
+      }
+    },
     "Copy": {
       "localizations": {
         "en": {
@@ -1284,8 +1455,6 @@
         }
       }
     },
-    "CPU": {},
-    "CPU %@": {},
     "Create a new SSH connection profile": {
       "extractionState": "stale",
       "localizations": {
@@ -1522,6 +1691,23 @@
         }
       }
     },
+    "Detach active local tabs into the background (Cmd+Shift+D) and reattach anytime with full 256 KiB VT screen state restoration.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detach active local tabs into the background (Cmd+Shift+D) and reattach anytime with full 256 KiB VT screen state restoration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随时将当前活跃本地标签页转入后台挂起 (Cmd+Shift+D)，并可随时无损找回并瞬间恢复 256 KiB 屏幕画面与历史。"
+          }
+        }
+      }
+    },
     "Detach to Background": {
       "localizations": {
         "en": {
@@ -1534,6 +1720,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "转入后台"
+          }
+        }
+      }
+    },
+    "Disabled while 'Keep Local Sessions Alive in Background' is active (background daemon preserves live scrollback).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled while 'Keep Local Sessions Alive in Background' is active (background daemon preserves live scrollback)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用“在后台保持本地会话运行”时已禁用（后台守护进程会保留实时回滚记录）。"
           }
         }
       }
@@ -1731,40 +1933,6 @@
         }
       }
     },
-    "e.g. Check Docker Containers": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. Check Docker Containers"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如 查看 Docker 容器"
-          }
-        }
-      }
-    },
-    "e.g. Docker / System / Network": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. Docker / System / Network"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如 Docker / 系统 / 网络"
-          }
-        }
-      }
-    },
     "Edit": {
       "localizations": {
         "en": {
@@ -1858,6 +2026,16 @@
         }
       }
     },
+    "Enable Vibrancy (Glass Effect)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用“生动感”（玻璃效果）"
+          }
+        }
+      }
+    },
     "Enable these effects for a more modern, state-of-the-art macOS experience.": {
       "extractionState": "stale",
       "localizations": {
@@ -1865,16 +2043,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用这些特效，享受更现代、更前沿的 macOS 体验。"
-          }
-        }
-      }
-    },
-    "Enable Vibrancy (Glass Effect)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用“生动感”（玻璃效果）"
           }
         }
       }
@@ -1954,6 +2122,22 @@
         }
       }
     },
+    "Error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "错误"
+          }
+        }
+      }
+    },
     "Error: %@": {
       "extractionState": "stale",
       "localizations": {
@@ -2000,6 +2184,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "耗时 %@，退出码 %d"
+          }
+        }
+      }
+    },
+    "Exited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出"
+          }
+        }
+      }
+    },
+    "Exited (code %d)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exited (code %d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出 (退出码 %d)"
           }
         }
       }
@@ -2096,8 +2312,38 @@
         }
       }
     },
-    "Failed to construct Dropbox-API-Arg": {},
-    "Failed to convert connections data to string": {},
+    "Failed to construct Dropbox-API-Arg": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to construct Dropbox-API-Arg"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "构建 Dropbox-API-Arg 失败"
+          }
+        }
+      }
+    },
+    "Failed to convert connections data to string": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to convert connections data to string"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接数据转文本失败"
+          }
+        }
+      }
+    },
     "Failed to convert decrypted text to data": {
       "localizations": {
         "en": {
@@ -2114,9 +2360,86 @@
         }
       }
     },
-    "Failed to convert encrypted data to Data": {},
-    "Failed to decode connections": {},
-    "Failed to generate random salt": {},
+    "Failed to convert encrypted data to Data": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to convert encrypted data to Data"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密文本转数据失败"
+          }
+        }
+      }
+    },
+    "Failed to decode connections": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to decode connections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解析连接配置失败"
+          }
+        }
+      }
+    },
+    "Failed to export connections": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to export connections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出连接配置失败"
+          }
+        }
+      }
+    },
+    "Failed to generate random salt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to generate random salt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成随机盐失败"
+          }
+        }
+      }
+    },
+    "Failed to save password to Keychain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save password to Keychain"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存密码至钥匙串失败"
+          }
+        }
+      }
+    },
     "File already exists. Overwrite is disabled in Settings.": {
       "localizations": {
         "en": {
@@ -2261,6 +2584,38 @@
         }
       }
     },
+    "Ghostty 1.4.0 Engine & Scrollback Compression": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghostty 1.4.0 Engine & Scrollback Compression"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghostty 1.4.0 引擎与滚动缓冲压缩"
+          }
+        }
+      }
+    },
+    "Ghostty 1.4.0 terminal engine, OSC 7501 Program Status & AI agent tracking, and background tab GPU memory optimization.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghostty 1.4.0 terminal engine, OSC 7501 Program Status & AI agent tracking, and background tab GPU memory optimization."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ghostty 1.4.0 终端引擎、OSC 7501 程序状态与 AI 代理跟踪，以及后台标签页 GPU 显存深度优化。"
+          }
+        }
+      }
+    },
     "Gist ID (Optional)": {
       "localizations": {
         "en": {
@@ -2277,7 +2632,38 @@
         }
       }
     },
-    "Gist ID is empty": {},
+    "Gist ID is empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist ID is empty"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist ID 为空"
+          }
+        }
+      }
+    },
+    "Gist content is truncated and missing a valid raw download URL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist content is truncated and missing a valid raw download URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist 内容已截断且缺少有效 raw 下载地址"
+          }
+        }
+      }
+    },
     "Gist sync failed: ": {
       "localizations": {
         "en": {
@@ -2475,6 +2861,22 @@
         }
       }
     },
+    "Inactive terminal tabs automatically release Metal textures and framebuffers, restoring rendering in under 1ms when switched back.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inactive terminal tabs automatically release Metal textures and framebuffers, restoring rendering in under 1ms when switched back."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非活跃终端标签页自动释放 Metal 纹理与帧缓冲区，切回时 1ms 内瞬间恢复渲染。"
+          }
+        }
+      }
+    },
     "Input Method": {
       "localizations": {
         "en": {
@@ -2524,6 +2926,38 @@
         }
       }
     },
+    "Invalid Dropbox URL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Dropbox URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox URL 无效"
+          }
+        }
+      }
+    },
+    "Invalid Gist URL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Gist URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist URL 无效"
+          }
+        }
+      }
+    },
     "Invalid base64 payload": {
       "localizations": {
         "en": {
@@ -2540,8 +2974,6 @@
         }
       }
     },
-    "Invalid Dropbox URL": {},
-    "Invalid Gist URL": {},
     "Invalid utf8 decrypted data": {
       "localizations": {
         "en": {
@@ -2607,6 +3039,22 @@
         }
       }
     },
+    "LIVE": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LIVE"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时"
+          }
+        }
+      }
+    },
     "Labels": {
       "extractionState": "stale",
       "localizations": {
@@ -2656,6 +3104,22 @@
         }
       }
     },
+    "Legacy v1 encrypted sync format is disabled. Re-upload encrypted data using a current client.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy v1 encrypted sync format is disabled. Re-upload encrypted data using a current client."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已禁用旧版 v1 加密同步格式，请使用当前版本重新上传加密数据。"
+          }
+        }
+      }
+    },
     "Light": {
       "localizations": {
         "en": {
@@ -2701,22 +3165,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Liquid Glass 标题栏与标签"
-          }
-        }
-      }
-    },
-    "LIVE": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "LIVE"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "实时"
           }
         }
       }
@@ -2792,28 +3240,29 @@
         }
       }
     },
+    "Local terminal sessions run detached in the background. Quitting the app or updating via Sparkle never kills your dev servers, builds, or scripts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local terminal sessions run detached in the background. Quitting the app or updating via Sparkle never kills your dev servers, builds, or scripts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地终端会话在后台解耦运行。退出 App 或通过 Sparkle 自动更新重启绝不会掐断正在运行的开发服务器、编译任务或脚本。"
+          }
+        }
+      }
+    },
     "MacSSH": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "MacSSH"
-          }
-        }
-      }
-    },
-    "macssh CLI installed successfully": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macssh CLI installed successfully"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macssh 命令行工具已成功安装"
           }
         }
       }
@@ -2831,22 +3280,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "MacSSH 已就绪。"
-          }
-        }
-      }
-    },
-    "macsshd Status": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macsshd Status"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macsshd 状态"
           }
         }
       }
@@ -2935,6 +3368,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "合并（推荐）"
+          }
+        }
+      }
+    },
+    "Message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
           }
         }
       }
@@ -3037,6 +3486,23 @@
         }
       }
     },
+    "Native CLI & Automation (macssh)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native CLI & Automation (macssh)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生 CLI 自动化工具 (macssh)"
+          }
+        }
+      }
+    },
     "Native Ghostty (Metal)": {
       "localizations": {
         "zh-Hans": {
@@ -3074,6 +3540,22 @@
         }
       }
     },
+    "Network": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络"
+          }
+        }
+      }
+    },
     "Never": {
       "localizations": {
         "en": {
@@ -3090,7 +3572,22 @@
         }
       }
     },
-    "New Connection": {},
+    "New Connection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Connection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建连接"
+          }
+        }
+      }
+    },
     "New Snippet": {
       "extractionState": "manual",
       "localizations": {
@@ -3118,7 +3615,22 @@
         }
       }
     },
-    "New Terminal Tab": {},
+    "New Terminal Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Terminal Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建终端标签"
+          }
+        }
+      }
+    },
     "Next Tab": {
       "localizations": {
         "en": {
@@ -3147,22 +3659,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无后台会话"
-          }
-        }
-      }
-    },
-    "No connection history.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No connection history."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无连接历史。"
           }
         }
       }
@@ -3200,7 +3696,22 @@
         }
       }
     },
-    "No Terminal Open": {},
+    "No Terminal Open": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Terminal Open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无打开终端"
+          }
+        }
+      }
+    },
     "No Terminals": {
       "localizations": {
         "en": {
@@ -3217,18 +3728,18 @@
         }
       }
     },
-    "Not encrypted or invalid prefix": {
+    "No connection history.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Not encrypted or invalid prefix"
+            "value": "No connection history."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "非加密数据或前缀无效。"
+            "value": "暂无连接历史。"
           }
         }
       }
@@ -3245,6 +3756,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未安装"
+          }
+        }
+      }
+    },
+    "Not encrypted or invalid prefix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not encrypted or invalid prefix"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非加密数据或前缀无效。"
           }
         }
       }
@@ -3291,6 +3818,38 @@
         }
       }
     },
+    "OS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OS"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作系统"
+          }
+        }
+      }
+    },
+    "OSC 7 remote directory auto-sync with SFTP, dynamic window titles, and floating toasts for long-running commands.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSC 7 remote directory auto-sync with SFTP, dynamic window titles, and floating toasts for long-running commands."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSC 7 远端目录自动同步 SFTP、动态标签标题，以及长耗时命令完成时的轻量浮动状态气泡。"
+          }
+        }
+      }
+    },
     "Only when app is in the background": {
       "localizations": {
         "en": {
@@ -3303,6 +3862,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅当应用在后台时"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
           }
         }
       }
@@ -3325,6 +3900,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "建立连接"
+          }
+        }
+      }
+    },
+    "Open External Link?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open External Link?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开外部链接？"
           }
         }
       }
@@ -3357,38 +3948,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "可选为该主机指定独立的配色方案（如生产环境使用红色警示主题）。"
-          }
-        }
-      }
-    },
-    "OS": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OS"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "操作系统"
-          }
-        }
-      }
-    },
-    "OSC 7 remote directory auto-sync with SFTP, dynamic window titles, and floating toasts for long-running commands.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OSC 7 remote directory auto-sync with SFTP, dynamic window titles, and floating toasts for long-running commands."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OSC 7 远端目录自动同步 SFTP、动态标签标题，以及长耗时命令完成时的轻量浮动状态气泡。"
           }
         }
       }
@@ -3452,6 +4011,23 @@
         }
       }
     },
+    "Persistent Terminal Daemon (macsshd)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistent Terminal Daemon (macsshd)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常驻终端助手守护进程 (macsshd)"
+          }
+        }
+      }
+    },
     "Persistent session managed by macsshd": {
       "localizations": {
         "en": {
@@ -3464,6 +4040,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "由 macsshd 管理的持久会话"
+          }
+        }
+      }
+    },
+    "Persistent terminal daemon (macsshd), native CLI tooling, background session detach & reattach, and instant VT screen replay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistent terminal daemon (macsshd), native CLI tooling, background session detach & reattach, and instant VT screen replay."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常驻终端助手守护进程 (macsshd)、原生 CLI 命令行工具、后台会话挂起恢复与即时 VT 屏幕回放。"
           }
         }
       }
@@ -3588,6 +4181,38 @@
         }
       }
     },
+    "Program Status Protocol (OSC 7501 & OSC 9;4)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Program Status Protocol (OSC 7501 & OSC 9;4)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序状态协议 (OSC 7501 & OSC 9;4)"
+          }
+        }
+      }
+    },
+    "Progress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进度"
+          }
+        }
+      }
+    },
     "Public": {
       "extractionState": "stale",
       "localizations": {
@@ -3651,6 +4276,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "实时监控"
+          }
+        }
+      }
+    },
+    "Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时侧边栏徽章、进度指示器，并在 CLI 工具或 AI 编码代理执行完成、发生错误或等待输入时弹出原生 Toast 提示。"
           }
         }
       }
@@ -3836,6 +4477,22 @@
         }
       }
     },
+    "Remote SSH": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH"
+          }
+        }
+      }
+    },
     "Remote file already exists. Overwrite is disabled in Settings.": {
       "localizations": {
         "en": {
@@ -3852,7 +4509,6 @@
         }
       }
     },
-    "Remote SSH": {},
     "Rename": {
       "extractionState": "stale",
       "localizations": {
@@ -3971,6 +4627,22 @@
         }
       }
     },
+    "Restart": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新启动"
+          }
+        }
+      }
+    },
     "Restart Terminal Session": {
       "extractionState": "manual",
       "localizations": {
@@ -3984,6 +4656,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新启动终端会话"
+          }
+        }
+      }
+    },
+    "Restart local shell session": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart local shell session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新启动本地终端会话"
           }
         }
       }
@@ -4034,6 +4722,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "在终端中运行"
+          }
+        }
+      }
+    },
+    "Running": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中"
+          }
+        }
+      }
+    },
+    "SFTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP"
+          }
+        }
+      }
+    },
+    "SFTP transfer events": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP transfer events"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 传输事件"
+          }
+        }
+      }
+    },
+    "SSH Connected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH Connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接"
+          }
+        }
+      }
+    },
+    "SSH Connection Failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH Connection Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接失败"
+          }
+        }
+      }
+    },
+    "SSH connection events": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH connection events"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 连接事件"
           }
         }
       }
@@ -4146,6 +4930,23 @@
         }
       }
     },
+    "Select Private Key": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Private Key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择私钥"
+          }
+        }
+      }
+    },
     "Select a server from the sidebar to begin your session, or add a new one to get started.": {
       "comment": "Empty state description",
       "extractionState": "stale",
@@ -4186,23 +4987,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择key…"
-          }
-        }
-      }
-    },
-    "Select Private Key": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select Private Key"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择私钥"
           }
         }
       }
@@ -4325,38 +5109,6 @@
         }
       }
     },
-    "SFTP": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SFTP"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SFTP"
-          }
-        }
-      }
-    },
-    "SFTP transfer events": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SFTP transfer events"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SFTP 传输事件"
-          }
-        }
-      }
-    },
     "Shell Integration": {
       "localizations": {
         "en": {
@@ -4386,16 +5138,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "快捷键：⌘N 新连接"
-          }
-        }
-      }
-    },
-    "Show hidden files": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示隐藏文件"
           }
         }
       }
@@ -4440,6 +5182,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示隐形网格"
+          }
+        }
+      }
+    },
+    "Show hidden files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示隐藏文件"
           }
         }
       }
@@ -4509,7 +5261,22 @@
         }
       }
     },
-    "Split Terminal": {},
+    "Split Terminal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split Terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分屏终端"
+          }
+        }
+      }
+    },
     "Split Up": {
       "localizations": {
         "en": {
@@ -4522,71 +5289,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "向上分屏"
-          }
-        }
-      }
-    },
-    "SSH Connected": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH Connected"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已连接"
-          }
-        }
-      }
-    },
-    "SSH connection events": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH connection events"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH 连接事件"
-          }
-        }
-      }
-    },
-    "SSH Connection Failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH Connection Failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接失败"
-          }
-        }
-      }
-    },
-    "Start a New Connection": {
-      "comment": "Empty state title",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start a New Connection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始新连接"
           }
         }
       }
@@ -4604,6 +5306,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始终端会话"
+          }
+        }
+      }
+    },
+    "Start a New Connection": {
+      "comment": "Empty state title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a New Connection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始新连接"
           }
         }
       }
@@ -4832,6 +5551,22 @@
         }
       }
     },
+    "Tab Name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签名称"
+          }
+        }
+      }
+    },
     "Tab name": {
       "extractionState": "stale",
       "localizations": {
@@ -4849,29 +5584,12 @@
         }
       }
     },
-    "Tab Name": {},
     "Terminal": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "终端"
-          }
-        }
-      }
-    },
-    "Terminal app notifications & process exit": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Terminal app notifications & process exit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "终端应用通知与进程退出"
           }
         }
       }
@@ -4934,7 +5652,38 @@
         }
       }
     },
-    "Terminal Theme": {},
+    "Terminal Theme": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Theme"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端主题"
+          }
+        }
+      }
+    },
+    "Terminal app notifications & process exit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal app notifications & process exit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端应用通知与进程退出"
+          }
+        }
+      }
+    },
     "Terminate Session": {
       "localizations": {
         "en": {
@@ -5070,18 +5819,18 @@
         }
       }
     },
-    "themes available": {
+    "Title": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "themes available"
+            "value": "Title"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "个可用主题"
+            "value": "标题"
           }
         }
       }
@@ -5231,6 +5980,22 @@
         }
       }
     },
+    "Upgraded to Ghostty 1.4.0 with lossless scrollback compression, OSC 8 hover link previews, and Kitty multi-MIME clipboard support.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upgraded to Ghostty 1.4.0 with lossless scrollback compression, OSC 8 hover link previews, and Kitty multi-MIME clipboard support."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全面升级至 Ghostty 1.4.0，支持无损滚动缓冲压缩、OSC 8 链接悬浮预览及 Kitty 多 MIME 格式剪贴板。"
+          }
+        }
+      }
+    },
     "Upload": {
       "localizations": {
         "en": {
@@ -5375,6 +6140,23 @@
         }
       }
     },
+    "VT (SSH)": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VT (SSH)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程终端 (SSH)"
+          }
+        }
+      }
+    },
     "Version %@ (%@)": {
       "extractionState": "manual",
       "localizations": {
@@ -5403,23 +6185,6 @@
         }
       }
     },
-    "VT (SSH)": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "VT (SSH)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程终端 (SSH)"
-          }
-        }
-      }
-    },
     "WARNING: The host key for %@ has changed. This could indicate a security issue. Only continue if you trust the new key.": {
       "extractionState": "manual",
       "localizations": {
@@ -5433,6 +6198,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "警告：%@ 的主机公钥已发生改变！这可能表明存在安全风险。仅当您确信新公钥来源合法时才可继续。"
+          }
+        }
+      }
+    },
+    "Waiting for Input": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for Input"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待输入"
           }
         }
       }
@@ -5487,6 +6268,39 @@
         }
       }
     },
+    "What's New in MacSSH 2.3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What's New in MacSSH 2.3"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MacSSH 2.3 新特性"
+          }
+        }
+      }
+    },
+    "What's New in MacSSH 2.4": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What's New in MacSSH 2.4"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MacSSH 2.4 新功能"
+          }
+        }
+      }
+    },
     "Zero-conflict dual-channel architecture isolating terminal interactive PTY from SFTP and host monitoring background telemetry.": {
       "localizations": {
         "en": {
@@ -5499,6 +6313,213 @@
           "stringUnit": {
             "state": "translated",
             "value": "彻底隔离终端交互式 PTY 与后台 SFTP / 系统指标遥测通道，互不冲突且状态精准呈现。"
+          }
+        }
+      }
+    },
+    "[disconnected]": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[disconnected]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[已断开]"
+          }
+        }
+      }
+    },
+    "[error]": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[error]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[错误]"
+          }
+        }
+      }
+    },
+    "[send error]": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[send error]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[发送错误]"
+          }
+        }
+      }
+    },
+    "connections.json file not found in Gist": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "connections.json file not found in Gist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gist 中未找到 connections.json 文件"
+          }
+        }
+      }
+    },
+    "e.g. Check Docker Containers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Check Docker Containers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 查看 Docker 容器"
+          }
+        }
+      }
+    },
+    "e.g. Docker / System / Network": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Docker / System / Network"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 Docker / 系统 / 网络"
+          }
+        }
+      }
+    },
+    "macssh CLI installed successfully": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macssh CLI installed successfully"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macssh 命令行工具已成功安装"
+          }
+        }
+      }
+    },
+    "macsshd Status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macsshd Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macsshd 状态"
+          }
+        }
+      }
+    },
+    "themes available": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "themes available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个可用主题"
+          }
+        }
+      }
+    },
+    "© 2026 Steve": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "© 2026 Steve"
+          }
+        }
+      }
+    },
+    "·": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "·"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "·"
+          }
+        }
+      }
+    },
+    "↑ %@/s": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↑ %@/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↑ %@/s"
+          }
+        }
+      }
+    },
+    "↓ %@/s": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↓ %@/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↓ %@/s"
           }
         }
       }
@@ -5520,10 +6541,70 @@
         }
       }
     },
-    "内存": {},
-    "已连接": {},
-    "未连接": {},
-    "没有匹配的主机": {},
+    "内存": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内存"
+          }
+        }
+      }
+    },
+    "已连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接"
+          }
+        }
+      }
+    },
+    "未连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接"
+          }
+        }
+      }
+    },
+    "没有匹配的主机": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching hosts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的主机"
+          }
+        }
+      }
+    },
     "没有匹配的代码片段": {
       "extractionState": "manual",
       "localizations": {
@@ -5573,7 +6654,22 @@
         }
       }
     },
-    "磁盘 /": {},
+    "磁盘 /": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk /"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘 /"
+          }
+        }
+      }
+    },
     "终端已连接": {
       "localizations": {
         "en": {
@@ -5590,10 +6686,70 @@
         }
       }
     },
-    "网络": {},
-    "负载": {},
-    "进程": {},
-    "连接中…": {},
+    "网络": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络"
+          }
+        }
+      }
+    },
+    "负载": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "负载"
+          }
+        }
+      }
+    },
+    "进程": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进程"
+          }
+        }
+      }
+    },
+    "连接中…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接中…"
+          }
+        }
+      }
+    },
     "连接失败": {
       "extractionState": "manual",
       "localizations": {
@@ -5607,494 +6763,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接失败"
-          }
-        }
-      }
-    },
-    "What's New in MacSSH 2.3": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "What's New in MacSSH 2.3"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MacSSH 2.3 新特性"
-          }
-        }
-      }
-    },
-    "Persistent terminal daemon (macsshd), native CLI tooling, background session detach & reattach, and instant VT screen replay.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persistent terminal daemon (macsshd), native CLI tooling, background session detach & reattach, and instant VT screen replay."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "常驻终端助手守护进程 (macsshd)、原生 CLI 命令行工具、后台会话挂起恢复与即时 VT 屏幕回放。"
-          }
-        }
-      }
-    },
-    "Persistent Terminal Daemon (macsshd)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persistent Terminal Daemon (macsshd)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "常驻终端助手守护进程 (macsshd)"
-          }
-        }
-      }
-    },
-    "Local terminal sessions run detached in the background. Quitting the app or updating via Sparkle never kills your dev servers, builds, or scripts.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local terminal sessions run detached in the background. Quitting the app or updating via Sparkle never kills your dev servers, builds, or scripts."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地终端会话在后台解耦运行。退出 App 或通过 Sparkle 自动更新重启绝不会掐断正在运行的开发服务器、编译任务或脚本。"
-          }
-        }
-      }
-    },
-    "Native CLI & Automation (macssh)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Native CLI & Automation (macssh)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原生 CLI 自动化工具 (macssh)"
-          }
-        }
-      }
-    },
-    "Control MacSSH from scripts, Raycast, and terminal via macssh list, capture, send, new, and kill with tmux-compatible key vocabulary.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Control MacSSH from scripts, Raycast, and terminal via macssh list, capture, send, new, and kill with tmux-compatible key vocabulary."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过 macssh list、capture、send、new 与 kill 等命令从脚本、Raycast 及终端轻松编排 MacSSH，兼容 tmux 按键词汇。"
-          }
-        }
-      }
-    },
-    "Background Sessions & Instant Replay": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Background Sessions & Instant Replay"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "后台会话与即时屏幕回放"
-          }
-        }
-      }
-    },
-    "Detach active local tabs into the background (Cmd+Shift+D) and reattach anytime with full 256 KiB VT screen state restoration.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detach active local tabs into the background (Cmd+Shift+D) and reattach anytime with full 256 KiB VT screen state restoration."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "随时将当前活跃本地标签页转入后台挂起 (Cmd+Shift+D)，并可随时无损找回并瞬间恢复 256 KiB 屏幕画面与历史。"
-          }
-        }
-      }
-    },
-    "%@ needs input": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ needs input"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 需要输入"
-          }
-        }
-      }
-    },
-    "%@ error": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ error"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 错误"
-          }
-        }
-      }
-    },
-    "Waiting for Input": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Waiting for Input"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等待输入"
-          }
-        }
-      }
-    },
-    "Error": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Error"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "错误"
-          }
-        }
-      }
-    },
-    "Running": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行中"
-          }
-        }
-      }
-    },
-    "Completed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成"
-          }
-        }
-      }
-    },
-    "App": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "应用"
-          }
-        }
-      }
-    },
-    "Title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Title"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标题"
-          }
-        }
-      }
-    },
-    "Message": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Message"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "消息"
-          }
-        }
-      }
-    },
-    "Progress": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Progress"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "进度"
-          }
-        }
-      }
-    },
-    "What's New in MacSSH 2.4": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "What's New in MacSSH 2.4"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MacSSH 2.4 新功能"
-          }
-        }
-      }
-    },
-    "Ghostty 1.4.0 terminal engine, OSC 7501 Program Status & AI agent tracking, and background tab GPU memory optimization.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ghostty 1.4.0 terminal engine, OSC 7501 Program Status & AI agent tracking, and background tab GPU memory optimization."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ghostty 1.4.0 终端引擎、OSC 7501 程序状态与 AI 代理跟踪，以及后台标签页 GPU 显存深度优化。"
-          }
-        }
-      }
-    },
-    "Program Status Protocol (OSC 7501 & OSC 9;4)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Program Status Protocol (OSC 7501 & OSC 9;4)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "程序状态协议 (OSC 7501 & OSC 9;4)"
-          }
-        }
-      }
-    },
-    "Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "实时侧边栏徽章、进度指示器，并在 CLI 工具或 AI 编码代理执行完成、发生错误或等待输入时弹出原生 Toast 提示。"
-          }
-        }
-      }
-    },
-    "Ghostty 1.4.0 Engine & Scrollback Compression": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ghostty 1.4.0 Engine & Scrollback Compression"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ghostty 1.4.0 引擎与滚动缓冲压缩"
-          }
-        }
-      }
-    },
-    "Upgraded to Ghostty 1.4.0 with lossless scrollback compression, OSC 8 hover link previews, and Kitty multi-MIME clipboard support.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Upgraded to Ghostty 1.4.0 with lossless scrollback compression, OSC 8 hover link previews, and Kitty multi-MIME clipboard support."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全面升级至 Ghostty 1.4.0，支持无损滚动缓冲压缩、OSC 8 链接悬浮预览及 Kitty 多 MIME 格式剪贴板。"
-          }
-        }
-      }
-    },
-    "Background Tab GPU Resource Release": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Background Tab GPU Resource Release"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "后台标签页 GPU 资源释放"
-          }
-        }
-      }
-    },
-    "Inactive terminal tabs automatically release Metal textures and framebuffers, restoring rendering in under 1ms when switched back.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inactive terminal tabs automatically release Metal textures and framebuffers, restoring rendering in under 1ms when switched back."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "非活跃终端标签页自动释放 Metal 纹理与帧缓冲区，切回时 1ms 内瞬间恢复渲染。"
-          }
-        }
-      }
-    },
-    "Exited": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exited"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已退出"
-          }
-        }
-      }
-    },
-    "Exited (code %d)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exited (code %d)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已退出 (退出码 %d)"
-          }
-        }
-      }
-    },
-    "Restart": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restart"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新启动"
-          }
-        }
-      }
-    },
-    "Restart local shell session": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restart local shell session"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新启动本地终端会话"
           }
         }
       }

@@ -1,5 +1,4 @@
 import SwiftUI
-import SSH2Kit
 
 @MainActor
 struct SnippetsInspectorView: View {

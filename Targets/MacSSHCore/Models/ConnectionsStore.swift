@@ -60,7 +60,16 @@ struct ConnectionsStore {
 
     static func load() -> [SSHConnection] {
         let url = storageURL()
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return []
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            storeLog.error("Failed to read connections.json: \(error.localizedDescription, privacy: .public)")
+            return []
+        }
         guard let decoded = decodeOrNil(data) else {
             // Preserve the corrupt file before callers overwrite it on next save.
             let backupURL = url.deletingLastPathComponent()
@@ -83,12 +92,15 @@ struct ConnectionsStore {
         }
     }
 
-    static func export(_ connections: [SSHConnection], to url: URL) {
+    @discardableResult
+    static func export(_ connections: [SSHConnection], to url: URL) -> Bool {
         do {
             let data = try JSONEncoder().encode(connections)
             try writeSecureAtomically(data, to: url, directoryPermissions: nil)
+            return true
         } catch {
             storeLog.error("Failed to export connections: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 

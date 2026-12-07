@@ -50,6 +50,7 @@ public final class ScreenRenderer {
 
     private let columns: Int
     private let rows: Int
+    private let recordScrollback: Bool
     private var screen: [[Character]]
     private var scrollback = ScrollbackRing(capacity: ScreenRenderer.scrollbackLineLimit)
     private var cursorRow = 0
@@ -81,9 +82,10 @@ public final class ScreenRenderer {
     private var pendingScalar: [UInt8] = []
     private var pendingScalarLength = 0
 
-    public init(columns: UInt16, rows: UInt16) {
+    public init(columns: UInt16, rows: UInt16, recordScrollback: Bool = true) {
         self.columns = max(1, Int(columns))
         self.rows = max(1, Int(rows))
+        self.recordScrollback = recordScrollback
         self.screen = Array(repeating: Array(repeating: " ", count: self.columns), count: self.rows)
         self.scrollTop = 0
         self.scrollBottom = self.rows - 1
@@ -188,10 +190,8 @@ public final class ScreenRenderer {
                 oscBuffer.append(byte)
             }
         case .ignoredString:
-            if byte == 0x07 {
-                inOSC = false
-                state = .ground
-            }
+            // DCS/SOS/PM/APC end on ST (ESC \), not BEL.
+            break
         case .stringEscape:
             if byte == 0x5C { // '\'
                 if inOSC {
@@ -336,8 +336,12 @@ public final class ScreenRenderer {
         let clampedCount = min(count, max(1, scrollBottom - scrollTop + 1))
         for _ in 0..<clampedCount {
             let removed = screen.remove(at: scrollTop)
-            if scrollTop == 0 && savedAlt == nil {
-                if scrollback.append(removed) {
+            if recordScrollback && scrollTop == 0 && savedAlt == nil {
+                var trimmed = removed
+                while trimmed.last == " " {
+                    trimmed.removeLast()
+                }
+                if scrollback.append(trimmed) {
                     scrolledOffRows += 1
                 }
             }
@@ -400,6 +404,15 @@ public final class ScreenRenderer {
             scrollTop = 0
             scrollBottom = rows - 1
             wrapPending = false
+            savedCursor = (0, 0)
+            savedAlt = nil
+            autoWrap = true
+            scrollback.removeAll()
+            scrolledOffRows = 0
+            outputStartRow = nil
+            promptStartRow = nil
+            oscBuffer.removeAll(keepingCapacity: true)
+            inOSC = false
             state = .ground
         default:
             state = .ground
@@ -421,11 +434,21 @@ public final class ScreenRenderer {
         state = .ground
     }
 
+    private static func parseCSIUIntParam(_ token: Substring) -> Int {
+        guard !token.isEmpty else { return 0 }
+        var value = 0
+        for scalar in token.unicodeScalars {
+            guard scalar.value >= 0x30 && scalar.value <= 0x39 else { return 0 }
+            value = min(65535, value * 10 + Int(scalar.value - 0x30))
+        }
+        return value
+    }
+
     private func handleCSI(finalByte: UInt8) {
         let paramStr = String(bytes: controlSequence, encoding: .ascii) ?? ""
         let isPrivate = paramStr.hasPrefix("?")
         let cleanParams = isPrivate ? String(paramStr.dropFirst()) : paramStr
-        let parts = cleanParams.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        let parts = cleanParams.split(separator: ";", omittingEmptySubsequences: false).map { Self.parseCSIUIntParam($0) }
         let p0 = parts.first ?? 0
         let p1 = parts.count > 1 ? parts[1] : 0
 
@@ -482,9 +505,15 @@ public final class ScreenRenderer {
         case 0x50: // 'P' DCH
             wrapPending = false
             let count = min(max(1, p0), columns - cursorColumn)
+            if cursorColumn < columns && screen[cursorRow][cursorColumn] == Self.spacer {
+                clearCell(row: cursorRow, col: cursorColumn)
+            }
             for _ in 0..<count {
                 screen[cursorRow].remove(at: cursorColumn)
                 screen[cursorRow].append(" ")
+            }
+            if cursorColumn < columns && screen[cursorRow][cursorColumn] == Self.spacer {
+                screen[cursorRow][cursorColumn] = " "
             }
         case 0x53: // 'S' SU
             scrollUp(count: max(1, p0))
@@ -521,8 +550,9 @@ public final class ScreenRenderer {
                     if mode == 47 || mode == 1047 || mode == 1049 {
                         if let alt = savedAlt {
                             screen = alt.screen
-                            cursorRow = alt.cursor.row
-                            cursorColumn = alt.cursor.column
+                            cursorRow = min(rows - 1, max(0, alt.cursor.row))
+                            cursorColumn = min(columns - 1, max(0, alt.cursor.column))
+                            wrapPending = false
                             savedAlt = nil
                         }
                     }

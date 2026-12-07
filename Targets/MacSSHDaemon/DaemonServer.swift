@@ -11,6 +11,7 @@ import MacSSHDaemonShared
 /// incoming client connections, and routing of control requests and streaming bridge frames.
 final class DaemonServer: @unchecked Sendable {
     let registry: SessionRegistry
+    let captureQueue = DispatchQueue(label: "com.steveshi.macsshd.capture", qos: .utility)
 
     private var lockFD: Int32 = -1
     private var serverFDBox: ManagedFD?
@@ -331,7 +332,6 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     private static let outputHighWaterMark = 512 * 1024
     private static let outputLowWaterMark = 128 * 1024
     private static let outputHardLimit = 4 * 1024 * 1024
-    private static let readBufferShrinkThreshold = 128 * 1024
 
     let id = UUID()
     private let fdBox: ManagedFD
@@ -340,13 +340,13 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     let queue: DispatchQueue
 
     private var readSource: DispatchSourceRead?
+    private var isReadSourceSuspended = false
     private var writeSource: DispatchSourceWrite?
     private var isWriteSourceSuspended = false
     private var idleTimer: DispatchSourceTimer?
     private var writeStallTimer: DispatchSourceTimer?
     private var readTempBuffer = [UInt8](repeating: 0, count: 65536)
-    private var readBuffer = Data()
-    private var readOffset = 0
+    private var readBuffer = FrameReadBuffer()
     private var outputQueue = NonBlockingByteQueue()
     private var isClosed = false
     private var isAuthenticated = false
@@ -394,8 +394,14 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         cancelIdleTimer()
         cancelWriteStallTimer()
 
-        readSource?.cancel()
-        readSource = nil
+        if let rSource = readSource {
+            if isReadSourceSuspended {
+                rSource.resume()
+                isReadSourceSuspended = false
+            }
+            rSource.cancel()
+            readSource = nil
+        }
 
         if let wSource = writeSource {
             if isWriteSourceSuspended {
@@ -407,8 +413,7 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         }
 
         outputQueue.removeAll()
-        readBuffer.removeAll(keepingCapacity: false)
-        readOffset = 0
+        readBuffer.removeAll()
         isOutputBackpressured = false
 
         if let sessionKey = attachedSessionKey {
@@ -451,8 +456,8 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + DaemonProtocol.clientWriteStallTimeoutSeconds)
         timer.setEventHandler { [weak self] in
-            guard let self, !self.isClosed, self.isOutputBackpressured else { return }
-            // Wedged client made zero write progress while backpressured: evict so PTY resumes.
+            guard let self, !self.isClosed, self.isOutputBackpressured || self.shouldCloseAfterFlush else { return }
+            // Wedged client made zero write progress while backpressured or draining exit: evict so FD/daemon cleans up.
             self.closeConnection()
         }
         self.writeStallTimer = timer
@@ -482,6 +487,18 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
         closeConnection()
     }
 
+    func suspendInputReading() {
+        guard !isClosed, !isReadSourceSuspended, let rSource = readSource else { return }
+        isReadSourceSuspended = true
+        rSource.suspend()
+    }
+
+    func resumeInputReading() {
+        guard !isClosed, isReadSourceSuspended, let rSource = readSource else { return }
+        isReadSourceSuspended = false
+        rSource.resume()
+    }
+
     // MARK: - Non-Blocking Write Queue
 
     private func enqueueFrame(kind: DaemonFrameKind, payload: Data, closeAfterFlush: Bool = false) {
@@ -500,42 +517,17 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             shouldCloseAfterFlush = true
         }
 
-        if outputQueue.isEmpty {
-            var written = 0
-            var writeErrno: Int32 = 0
-            let total = frame.count
-            var fatalError = false
+        let wasEmpty = outputQueue.isEmpty
+        outputQueue.enqueue(frame)
 
-            frame.withUnsafeBytes { rawBuffer in
-                guard let base = rawBuffer.baseAddress else { return }
-                while written < total {
-                    let n = Darwin.write(fd, base.advanced(by: written), total - written)
-                    if n > 0 {
-                        written += n
-                        continue
-                    }
-                    if n < 0 && errno == EINTR {
-                        continue
-                    }
-                    if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-                        break
-                    }
-                    writeErrno = errno
-                    fatalError = true
-                    break
-                }
-            }
-
-            if fatalError || (written == 0 && writeErrno != 0 && writeErrno != EAGAIN && writeErrno != EWOULDBLOCK) {
+        if wasEmpty {
+            switch outputQueue.flush(to: fd, maxBytes: 256 * 1024) {
+            case .error:
                 closeConnection()
                 return
+            case .drained, .wouldBlock, .budgetReached:
+                break
             }
-
-            if written < total {
-                outputQueue.enqueue(frame.subdata(in: written..<total))
-            }
-        } else {
-            outputQueue.enqueue(frame)
         }
 
         if outputQueue.byteCount >= Self.outputHighWaterMark {
@@ -544,6 +536,8 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             if becameBackpressured || writeStallTimer == nil {
                 armOrResetWriteStallTimer()
             }
+        } else if shouldCloseAfterFlush && !outputQueue.isEmpty && writeStallTimer == nil {
+            armOrResetWriteStallTimer()
         }
 
         if !outputQueue.isEmpty {
@@ -658,44 +652,19 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
     }
 
     private func processFrames() {
-        while (readBuffer.count - readOffset) >= 5 {
-            let length: UInt32 = readBuffer.withUnsafeBytes { raw in
-                raw.loadUnaligned(fromByteOffset: readOffset, as: UInt32.self).bigEndian
-            }
-            let totalLength = Int(length)
-            guard totalLength >= 1, totalLength <= DaemonProtocol.maxFrameByteCount else {
+        loop: while !isClosed {
+            switch readBuffer.nextFrame() {
+            case .incomplete:
+                break loop
+            case .invalid:
                 closeConnection()
                 return
+            case .frame(let kind, let payload):
+                handleFrame(kind: kind, payload: payload)
+                if isClosed { return }
             }
-            let frameTotalBytes = 4 + totalLength
-            if (readBuffer.count - readOffset) < frameTotalBytes {
-                break
-            }
-            guard let kind = DaemonFrameKind(rawValue: readBuffer[readOffset + 4]) else {
-                closeConnection()
-                return
-            }
-            let payloadLength = totalLength - 1
-            let payloadStart = readOffset + 5
-            let frameEnd = readOffset + frameTotalBytes
-            let payload = payloadLength > 0 ? readBuffer.subdata(in: payloadStart..<frameEnd) : Data()
-            readOffset = frameEnd
-
-            handleFrame(kind: kind, payload: payload)
-            if isClosed { return }
         }
-
-        if readOffset >= readBuffer.count {
-            if readBuffer.count > Self.readBufferShrinkThreshold {
-                readBuffer = Data()
-            } else {
-                readBuffer.removeAll(keepingCapacity: true)
-            }
-            readOffset = 0
-        } else if readOffset >= 65536 {
-            readBuffer.removeSubrange(0..<readOffset)
-            readOffset = 0
-        }
+        readBuffer.compact()
     }
 
     private func handleFrame(kind: DaemonFrameKind, payload: Data) {
@@ -819,9 +788,13 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 let snapshot = try registry.captureSnapshot(target: target)
                 let closeAfter = attachedSessionKey == nil
                 let targetQueue = queue
-                // Offload VT100/ANSI rendering off registry.queue to avoid blocking interactive PTY I/O.
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    let renderer = ScreenRenderer(columns: snapshot.columns, rows: snapshot.rows)
+                // Offload VT100/ANSI rendering on serial captureQueue to keep interactive PTY I/O unblocked.
+                server.captureQueue.async { [weak self] in
+                    let renderer = ScreenRenderer(
+                        columns: snapshot.columns,
+                        rows: snapshot.rows,
+                        recordScrollback: full || lastCommandOnly
+                    )
                     renderer.feed(snapshot.replayData)
                     let rendered = renderer.render(includeScrollback: full, lastCommandOnly: lastCommandOnly)
                     let capped = ScreenRenderer.truncateUTF8Lines(

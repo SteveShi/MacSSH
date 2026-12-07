@@ -15,11 +15,13 @@ final class SFTPViewModel {
     private let service: SFTPService
     var currentPath: String = "."
     var items: [SFTPItem] = []
+    var isLoadingDirectory: Bool = false
     var status: Status = .idle
     var settings: AppSettings? = nil
 
     private var refreshTask: Task<Void, Never>?
     private var transferTask: Task<Void, Never>?
+    private var isTransferInFlight: Bool = false
 
     init(service: SFTPService) {
         self.service = service
@@ -31,6 +33,8 @@ final class SFTPViewModel {
         refreshTask = nil
         transferTask?.cancel()
         transferTask = nil
+        isTransferInFlight = false
+        isLoadingDirectory = false
         if case .idle = status {} else {
             status = .idle
         }
@@ -94,10 +98,11 @@ final class SFTPViewModel {
 
     func refresh() {
         refreshTask?.cancel()
-        status = .loading
+        isLoadingDirectory = true
         let requestedPath = currentPath
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.isLoadingDirectory = false }
             do {
                 var effectivePath = requestedPath
                 if requestedPath == "." {
@@ -113,10 +118,15 @@ final class SFTPViewModel {
                 if Task.isCancelled { return }
                 guard effectivePath == self.currentPath else { return }
                 self.items = items
-                self.status = .idle
+                // Never overwrite an active transfer or error banner on background directory refresh.
+                if case .loading = self.status {
+                    self.status = .idle
+                }
             } catch {
                 if Task.isCancelled { return }
-                self.status = .error(error.localizedDescription)
+                if !self.isTransferInFlight {
+                    self.status = .error(error.localizedDescription)
+                }
             }
         }
     }
@@ -131,7 +141,6 @@ final class SFTPViewModel {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != currentPath else { return }
         currentPath = trimmed
-        // Always refresh (cancelling any stale in-flight refresh) so status never wedges in `.loading`.
         refresh()
     }
 
@@ -144,16 +153,24 @@ final class SFTPViewModel {
     }
 
     func download(_ item: SFTPItem, to url: URL) {
+        guard !isTransferInFlight else {
+            ToastManager.shared.show(String(localized: "Another transfer is already in progress"), preset: .warning, duration: 2.0)
+            return
+        }
         let shouldOverwrite = settings?.overwriteExistingFiles ?? AppSettings().overwriteExistingFiles
         if !shouldOverwrite && FileManager.default.fileExists(atPath: url.path) {
             self.status = .error(String(localized: "File already exists. Overwrite is disabled in Settings."))
             return
         }
 
-        transferTask?.cancel()
+        isTransferInFlight = true
         status = .transferring(item.name)
         transferTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.isTransferInFlight = false
+                self.transferTask = nil
+            }
             do {
                 try await self.service.download(remotePath: item.path, localURL: url)
                 if Task.isCancelled { return }
@@ -168,11 +185,19 @@ final class SFTPViewModel {
     }
 
     func download(_ items: [SFTPItem], to directory: URL) {
+        guard !isTransferInFlight else {
+            ToastManager.shared.show(String(localized: "Another transfer is already in progress"), preset: .warning, duration: 2.0)
+            return
+        }
         let shouldOverwrite = settings?.overwriteExistingFiles ?? AppSettings().overwriteExistingFiles
-        transferTask?.cancel()
+        isTransferInFlight = true
         status = .loading
         transferTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.isTransferInFlight = false
+                self.transferTask = nil
+            }
             do {
                 var skippedCount = 0
                 for item in items where !item.isDirectory {
@@ -202,33 +227,11 @@ final class SFTPViewModel {
         }
     }
 
-    func upload(from url: URL) {
-        let filename = url.lastPathComponent
-        let shouldOverwrite = settings?.overwriteExistingFiles ?? AppSettings().overwriteExistingFiles
-        if !shouldOverwrite && items.contains(where: { $0.name == filename }) {
-            self.status = .error(String(localized: "Remote file already exists. Overwrite is disabled in Settings."))
+    func upload(from urls: [URL]) {
+        guard !isTransferInFlight else {
+            ToastManager.shared.show(String(localized: "Another transfer is already in progress"), preset: .warning, duration: 2.0)
             return
         }
-
-        transferTask?.cancel()
-        status = .transferring(filename)
-        let target = Self.joinPOSIXPath(currentPath, component: filename)
-        transferTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.service.upload(localURL: url, remotePath: target)
-                if Task.isCancelled { return }
-                self.refresh()
-                NotificationService.shared.notifySFTP(success: true, name: filename)
-            } catch {
-                if Task.isCancelled { return }
-                self.status = .error(error.localizedDescription)
-                NotificationService.shared.notifySFTP(success: false, name: filename)
-            }
-        }
-    }
-
-    func upload(from urls: [URL]) {
         let regularFiles = urls.filter { url in
             guard url.isFileURL else { return false }
             var isDir: ObjCBool = false
@@ -239,28 +242,44 @@ final class SFTPViewModel {
             return
         }
         let shouldOverwrite = settings?.overwriteExistingFiles ?? AppSettings().overwriteExistingFiles
-        // Snapshot remote target directory and existing names before starting async transfer.
         let targetDir = currentPath
-        let existingNames = Set(items.map(\.name))
 
-        transferTask?.cancel()
+        isTransferInFlight = true
         status = .loading
         transferTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.isTransferInFlight = false
+                self.transferTask = nil
+            }
             do {
+                var seenNames: Set<String>
+                if !shouldOverwrite {
+                    if self.items.isEmpty {
+                        let remoteItems = (try? await self.service.list(path: targetDir)) ?? []
+                        seenNames = Set(remoteItems.map(\.name))
+                    } else {
+                        seenNames = Set(self.items.map(\.name))
+                    }
+                } else {
+                    seenNames = []
+                }
+
                 var skippedCount = 0
                 for url in regularFiles {
                     if Task.isCancelled { return }
                     let filename = url.lastPathComponent
-                    if !shouldOverwrite && existingNames.contains(filename) {
+                    if !shouldOverwrite && seenNames.contains(filename) {
                         skippedCount += 1
                         continue
                     }
+                    seenNames.insert(filename)
                     self.status = .transferring(filename)
                     let target = Self.joinPOSIXPath(targetDir, component: filename)
                     try await self.service.upload(localURL: url, remotePath: target)
                 }
                 if Task.isCancelled { return }
+                self.status = .idle
                 self.refresh()
                 let summaryName = skippedCount > 0
                     ? String(localized: "Uploaded with \(skippedCount) skipped")

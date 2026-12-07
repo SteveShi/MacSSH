@@ -87,7 +87,7 @@ struct LiquidGlassIconPicker<T: Hashable>: View {
 
 struct TitlebarSessionTabBar: View {
     @Bindable var model: AppModel
-    var settings: AppSettings? = nil
+    var settings: AppSettings
     let isLocalMode: Bool
     var onAdd: () -> Void
     @State private var hoveredTabID: UUID?
@@ -95,63 +95,67 @@ struct TitlebarSessionTabBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            if isLocalMode {
-                ForEach(model.localTabs) { tab in
-                    let isSelected = model.selectedLocalTabID == tab.id
-                    tabChip(
-                        id: tab.id,
-                        title: tab.name,
-                        isSelected: isSelected,
-                        isConnected: tab.isTerminalActive,
-                        canClose: model.localTabs.count > 1,
-                        programStatusStore: tab.programStatusStore,
-                        onSelect: {
-                            model.sidebarSelection = .localTab(tab.id)
-                        },
-                        onClose: {
-                            model.removeLocalTab(tab.id)
-                        },
-                        onReorder: { fromID in
-                            model.moveLocalTab(fromID: fromID, toID: tab.id)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    if isLocalMode {
+                        ForEach(model.localTabs) { tab in
+                            let isSelected = model.selectedLocalTabID == tab.id
+                            tabChip(
+                                id: tab.id,
+                                title: tab.name,
+                                isSelected: isSelected,
+                                isConnected: tab.isTerminalActive,
+                                canClose: model.localTabs.count > 1,
+                                programStatusStore: tab.programStatusStore,
+                                onSelect: {
+                                    model.sidebarSelection = .localTab(tab.id)
+                                },
+                                onClose: {
+                                    model.removeLocalTab(tab.id)
+                                },
+                                onReorder: { fromID in
+                                    model.moveLocalTab(fromID: fromID, toID: tab.id)
+                                }
+                            )
                         }
-                    )
-                }
-            } else {
-                if model.openTabs.isEmpty {
-                    if let conn = model.selectedConnection {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(Color.secondary.opacity(0.5))
-                                .frame(width: 5.5, height: 5.5)
-                            Text(conn.name)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                    }
-                } else {
-                    ForEach(model.openTabs) { tab in
-                        let isSelected = (model.selectedTabID == tab.id) && (model.sidebarSelection == .connection(tab.connection.id))
-                        let isConnected = (tab.terminalModel.status == .connected) || tab.isTerminalActive
-                        tabChip(
-                            id: tab.id,
-                            title: tab.title,
-                            isSelected: isSelected,
-                            isConnected: isConnected,
-                            canClose: true,
-                            programStatusStore: tab.programStatusStore,
-                            onSelect: {
-                                model.selectedTabID = tab.id
-                                model.sidebarSelection = .connection(tab.connection.id)
-                            },
-                            onClose: {
-                                model.requestCloseTab(tab.id, settings: settings ?? AppSettings())
-                            },
-                            onReorder: { fromID in
-                                model.moveOpenTab(fromID: fromID, toID: tab.id)
+                    } else {
+                        if model.openTabs.isEmpty {
+                            if let conn = model.selectedConnection {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(Color.secondary.opacity(0.5))
+                                        .frame(width: 5.5, height: 5.5)
+                                    Text(conn.name)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
                             }
-                        )
+                        } else {
+                            ForEach(model.openTabs) { tab in
+                                let isSelected = (model.selectedTabID == tab.id) && (model.sidebarSelection == .connection(tab.connection.id))
+                                let isConnected = (tab.terminalModel.status == .connected) || tab.isTerminalActive
+                                tabChip(
+                                    id: tab.id,
+                                    title: tab.title,
+                                    isSelected: isSelected,
+                                    isConnected: isConnected,
+                                    canClose: true,
+                                    programStatusStore: tab.programStatusStore,
+                                    onSelect: {
+                                        model.selectedTabID = tab.id
+                                        model.sidebarSelection = .connection(tab.connection.id)
+                                    },
+                                    onClose: {
+                                        model.requestCloseTab(tab.id, settings: settings)
+                                    },
+                                    onReorder: { fromID in
+                                        model.moveOpenTab(fromID: fromID, toID: tab.id)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -228,7 +232,11 @@ struct TitlebarSessionTabBar: View {
         .contentShape(Capsule())
         .onTapGesture { onSelect() }
         .onHover { hovering in
-            hoveredTabID = hovering ? id : nil
+            if hovering {
+                hoveredTabID = id
+            } else if hoveredTabID == id {
+                hoveredTabID = nil
+            }
         }
         .draggable(id.uuidString) {
             HStack(spacing: 6) {
@@ -252,7 +260,11 @@ struct TitlebarSessionTabBar: View {
             return true
         } isTargeted: { targeted in
             withAnimation(.easeInOut(duration: 0.15)) {
-                dropTargetTabID = targeted ? id : nil
+                if targeted {
+                    dropTargetTabID = id
+                } else if dropTargetTabID == id {
+                    dropTargetTabID = nil
+                }
             }
         }
     }

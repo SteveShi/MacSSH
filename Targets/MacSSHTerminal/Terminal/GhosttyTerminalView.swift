@@ -11,8 +11,10 @@ final class SurfaceHostContainerView: NSView {
     var hostedSurface: GhosttySurfaceView? {
         didSet {
             guard hostedSurface !== oldValue else { return }
-            oldValue?.setOccluded(true)
-            oldValue?.removeFromSuperview()
+            if let oldValue, oldValue.superview === self {
+                oldValue.setOccluded(true)
+                oldValue.removeFromSuperview()
+            }
             if let hostedSurface {
                 hostedSurface.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(hostedSurface)
@@ -32,7 +34,9 @@ final class SurfaceHostContainerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        hostedSurface?.setOccluded(window == nil)
+        if let hostedSurface, hostedSurface.superview === self {
+            hostedSurface.setOccluded(window == nil)
+        }
     }
 }
 
@@ -100,7 +104,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                !password.isEmpty {
                 // Use a fresh per-launch UUID so primary & split panes never collide on temp auth files.
                 let launchToken = UUID().uuidString
-                let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macssh_\(launchToken).exp")
+                let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macssh_\(launchToken).askpass.sh")
                 let pwdURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macssh_\(launchToken).pwd")
                 let scriptPath = scriptURL.path
                 let pwdPath = pwdURL.path
@@ -118,34 +122,19 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     return config
                 }
 
-                // Host key verification is already enforced by KnownHostsStore before launching Ghostty.
-                // Use StrictHostKeyChecking=yes and `--` + `-l user` to prevent option injection.
-                let expectScript = """
-                #!/usr/bin/expect -f
-                log_user 0
-                set env(NO_PROXY) "127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,*.local"
-                set env(no_proxy) "127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,*.local"
-                set fp [open \(Self.tclQuoted(pwdPath)) r]
-                set pwd [read -nonewline $fp]
-                close $fp
-                file delete -force \(Self.tclQuoted(pwdPath))
-                file delete -force [info script]
-                set timeout 30
-                spawn /usr/bin/ssh -p \(connection.port) -o StrictHostKeyChecking=yes -l \(Self.tclQuoted(connection.username)) -- \(Self.tclQuoted(connection.host))
-                expect {
-                    -nocase "*assword:*" { send -- "$pwd\\r" }
-                    timeout {}
-                    eof { exit }
-                }
-                set timeout -1
-                log_user 1
-                interact
+                // Use OpenSSH native SSH_ASKPASS + SSH_ASKPASS_REQUIRE=force so OpenSSH
+                // invokes the one-shot askpass helper only on authentic auth prompts (no
+                // 30s hang when local keys exist and no pre-auth banner leakage).
+                let askpassScript = """
+                #!/bin/sh
+                /bin/cat \(ShellQuoting.quote(pwdPath))
+                /bin/rm -f \(ShellQuoting.quote(pwdPath)) "$0"
                 """
                 do {
-                    try ConnectionsStore.writeSecureAtomically(Data(expectScript.utf8), to: scriptURL, directoryPermissions: nil)
+                    try ConnectionsStore.writeSecureAtomically(Data(askpassScript.utf8), to: scriptURL, directoryPermissions: nil)
                     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptPath)
                 } catch {
-                    NSLog("[MacSSH] Failed to write expect script; falling back to interactive ssh: \(error)")
+                    NSLog("[MacSSH] Failed to write askpass helper; falling back to interactive ssh: \(error)")
                     try? FileManager.default.removeItem(atPath: pwdPath)
                     try? FileManager.default.removeItem(atPath: scriptPath)
                     config.command = Self.sshCommand(for: connection, keyPath: nil)
@@ -153,19 +142,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     return config
                 }
 
-                config.command = "/usr/bin/expect \(Self.shellQuoted(scriptPath))"
+                env["SSH_ASKPASS"] = scriptPath
+                env["SSH_ASKPASS_REQUIRE"] = "force"
+                config.environmentVariables = env
+                config.command = Self.sshCommand(for: connection, keyPath: nil, passwordOnly: true)
             } else {
                 var keyPath: String? = nil
                 if connection.usePublicKey {
                     if let custom = connection.keyPath, !custom.isEmpty {
-                        let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let expanded = (trimmed as NSString).expandingTildeInPath
-                        if expanded.hasSuffix(".pub") {
-                            let privCandidate = String(expanded.dropLast(4))
-                            keyPath = FileManager.default.fileExists(atPath: privCandidate) ? privCandidate : expanded
-                        } else {
-                            keyPath = expanded
-                        }
+                        keyPath = Self.normalizedPrivateKeyPath(custom)
                     } else {
                         keyPath = connection.defaultKeyPath
                     }
@@ -178,23 +163,42 @@ struct GhosttyTerminalView: NSViewRepresentable {
         return config
     }
 
-    /// Builds the plain (non-expect) ssh command line.
+    nonisolated static func normalizedPrivateKeyPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        if expanded.hasSuffix(".pub") {
+            let privCandidate = String(expanded.dropLast(4))
+            if FileManager.default.fileExists(atPath: privCandidate) {
+                return privCandidate
+            }
+        }
+        return expanded
+    }
+
+    /// Builds the ssh command line.
     /// SECURITY: uses `StrictHostKeyChecking=yes` (host key is verified upfront via
     /// KnownHostsStore) and `-l <user> -- <host>` to prevent OpenSSH option injection.
-    static func sshCommand(for connection: SSHConnection, keyPath: String?) -> String {
+    static func sshCommand(for connection: SSHConnection, keyPath: String?, passwordOnly: Bool = false) -> String {
         var commandParts = ["/usr/bin/ssh"]
         commandParts.append("-p")
         commandParts.append("\(connection.port)")
         commandParts.append("-o")
         commandParts.append("StrictHostKeyChecking=yes")
+        if passwordOnly {
+            commandParts.append("-o")
+            commandParts.append("PubkeyAuthentication=no")
+            commandParts.append("-o")
+            commandParts.append("PreferredAuthentications=password,keyboard-interactive")
+        }
         if let keyPath, !keyPath.isEmpty {
             commandParts.append("-i")
-            commandParts.append(shellQuoted(keyPath))
+            commandParts.append(ShellQuoting.quote(keyPath))
         }
         commandParts.append("-l")
-        commandParts.append(shellQuoted(connection.username))
+        commandParts.append(ShellQuoting.quote(connection.username))
         commandParts.append("--")
-        commandParts.append(shellQuoted(connection.host))
+        commandParts.append(ShellQuoting.quote(connection.host))
         return commandParts.joined(separator: " ")
     }
 
@@ -227,59 +231,30 @@ struct GhosttyTerminalView: NSViewRepresentable {
 
     func updateNSView(_ nsView: GhosttySurfaceView, context: Context) {
         let coordinator = context.coordinator
-        let currentTheme = settings.theme
-        let currentVibrancy = settings.vibrancyEnabled
-        let currentDark = settings.selectedDarkThemeName
-        let currentLight = settings.selectedLightThemeName
-        let currentIsDark = settings.isDarkMode
         let currentConnectionTheme = tab?.connection.themeName
-        // Skip first updateNSView right after makeNSView when nothing actually changed.
-        if coordinator.lastFontName == nil {
-            coordinator.lastFontName = settings.fontName
-            coordinator.lastFontSize = settings.fontSize
-            coordinator.lastTheme = currentTheme
-            coordinator.lastIsDark = currentIsDark
-            coordinator.lastDarkTheme = currentDark
-            coordinator.lastLightTheme = currentLight
-            coordinator.lastVibrancyEnabled = currentVibrancy
+        // Global font/theme/vibrancy updates are broadcast once via AppModel's
+        // `.terminalAppearanceDidChange` observer; updateNSView only reapplies when
+        // this connection's per-host `connectionTheme` changes after initial creation.
+        if !coordinator.didInitialize {
+            coordinator.didInitialize = true
             coordinator.lastConnectionTheme = currentConnectionTheme
             return
         }
-        guard coordinator.lastFontName != settings.fontName
-                || coordinator.lastFontSize != settings.fontSize
-                || coordinator.lastTheme != currentTheme
-                || coordinator.lastIsDark != currentIsDark
-                || coordinator.lastDarkTheme != currentDark
-                || coordinator.lastLightTheme != currentLight
-                || coordinator.lastVibrancyEnabled != currentVibrancy
-                || coordinator.lastConnectionTheme != currentConnectionTheme else { return }
-        coordinator.lastFontName = settings.fontName
-        coordinator.lastFontSize = settings.fontSize
-        coordinator.lastTheme = currentTheme
-        coordinator.lastIsDark = currentIsDark
-        coordinator.lastDarkTheme = currentDark
-        coordinator.lastLightTheme = currentLight
-        coordinator.lastVibrancyEnabled = currentVibrancy
+        guard coordinator.lastConnectionTheme != currentConnectionTheme else { return }
         coordinator.lastConnectionTheme = currentConnectionTheme
         Self.applyTerminalConfig(
             to: nsView,
             fontName: settings.fontName,
             fontSize: settings.fontSize,
-            theme: currentTheme,
-            vibrancyEnabled: currentVibrancy,
+            theme: settings.theme,
+            vibrancyEnabled: settings.vibrancyEnabled,
             connectionTheme: currentConnectionTheme,
             appSettings: settings
         )
     }
 
     final class TerminalConfigCoordinator {
-        var lastFontName: String?
-        var lastFontSize: Double?
-        var lastTheme: AppSettings.TerminalTheme?
-        var lastIsDark: Bool?
-        var lastDarkTheme: String?
-        var lastLightTheme: String?
-        var lastVibrancyEnabled: Bool?
+        var didInitialize = false
         var lastConnectionTheme: String?
     }
 
@@ -287,13 +262,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         TerminalConfigCoordinator()
     }
 
-    // MARK: - Font Configuration
-
-    /// Applies font-family, font-size, theme and vibrancy to a Ghostty surface using the config-file mechanism.
-    static func applyFontConfig(to surface: GhosttySurfaceView, fontName: String, fontSize: Double? = nil) {
-        let settings = AppSettings()
-        applyTerminalConfig(to: surface, fontName: fontName, fontSize: fontSize, theme: settings.theme, vibrancyEnabled: settings.vibrancyEnabled, appSettings: settings)
-    }
+    // MARK: - Appearance Configuration
 
     /// Full terminal appearance configuration application (font, font-size, color theme, background vibrancy).
     static func applyTerminalConfig(
@@ -417,15 +386,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
         }
     }
 
-    /// Removes stale auth helper files (expect scripts + plaintext password files)
-    /// left in the temp dir by a previous session that exited before its expect
+    /// Removes stale auth helper files (askpass scripts, legacy expect scripts, and plaintext password files)
+    /// left in the temp dir by a previous session that exited before its helper
     /// script could delete them. Safe to call at launch: no live session's files
     /// exist yet. ponytail: bounds plaintext-password lifetime to one app session.
     static func cleanupStaleAuthFiles() {
         let tmp = NSTemporaryDirectory()
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: tmp) else { return }
         for name in names where
-            (name.hasPrefix("macssh_") && (name.hasSuffix(".pwd") || name.hasSuffix(".exp"))) ||
+            (name.hasPrefix("macssh_") && (name.hasSuffix(".pwd") || name.hasSuffix(".exp") || name.hasSuffix(".askpass.sh"))) ||
             (name.hasPrefix("macssh_restore_") && name.hasSuffix(".txt")) {
             try? FileManager.default.removeItem(atPath: tmp + name)
         }
@@ -441,32 +410,6 @@ struct GhosttyTerminalView: NSViewRepresentable {
         let clean = value.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\r\n"))
         let filtered = String(clean.filter { $0.isHexDigit }.prefix(6))
         return filtered.count == 6 ? filtered : "000000"
-    }
-
-    private static func shellQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func tclQuoted(_ value: String) -> String {
-        var result = "\""
-        for character in value {
-            switch character {
-            case "\\":
-                result += "\\\\"
-            case "\"":
-                result += "\\\""
-            case "$":
-                result += "\\$"
-            case "[":
-                result += "\\["
-            case "]":
-                result += "\\]"
-            default:
-                result.append(character)
-            }
-        }
-        result += "\""
-        return result
     }
 }
 

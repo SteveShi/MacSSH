@@ -14,11 +14,13 @@ protocol SessionClientBridge: AnyObject, Sendable {
     func sendOutput(data: Data)
     func sendSessionExit(exitCode: Int32)
     func detachBridge()
+    func suspendInputReading()
+    func resumeInputReading()
 }
 
 extension PTYSession {
     func makeSummary(isAttached: Bool) -> DaemonSessionSummary {
-        refreshProcessMetadata(force: false)
+        refreshProcessMetadata(force: true)
         return DaemonSessionSummary(
             shortID: shortID,
             sessionKey: sessionKey,
@@ -159,8 +161,11 @@ final class SessionRegistry: @unchecked Sendable {
         attachStream: Bool,
         clientBridge: (any SessionClientBridge)?
     ) throws -> (summary: DaemonSessionSummary, replayData: Data, session: PTYSession) {
+        let normalizedKey = sessionKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = (normalizedKey?.isEmpty == false) ? normalizedKey : nil
+
         // 1. Check if matching session already exists by EXACT key only (never fuzzy prefix match).
-        if let key = sessionKey, !key.isEmpty, let existing = sessions[key] {
+        if let key = effectiveKey, let existing = sessions[key] {
             if columns > 0 && rows > 0 {
                 existing.resize(columns: columns, rows: rows)
             }
@@ -190,7 +195,7 @@ final class SessionRegistry: @unchecked Sendable {
         let shortID = nextShortID
         nextShortID += 1
 
-        let resolvedKey = (sessionKey?.isEmpty == false) ? sessionKey! : UUID().uuidString.lowercased()
+        let resolvedKey = effectiveKey ?? UUID().uuidString.lowercased()
         let resolvedTitle: String
         if let title, !title.isEmpty {
             resolvedTitle = title
@@ -224,6 +229,9 @@ final class SessionRegistry: @unchecked Sendable {
         }
         session.onExit = { [weak self] sKey, exitCode in
             self?.handleSessionExit(sessionKey: sKey, exitCode: exitCode)
+        }
+        session.onInputDrained = { [weak self] sKey in
+            self?.updateInputFlowControl(for: sKey)
         }
 
         sessions[resolvedKey] = session
@@ -269,9 +277,6 @@ final class SessionRegistry: @unchecked Sendable {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
         session.terminate()
-        if session.isClosed {
-            handleSessionExit(sessionKey: session.sessionKey, exitCode: 0)
-        }
     }
 
     func detachSession(target: String, exactMatchOnly: Bool = false) throws {
@@ -291,6 +296,9 @@ final class SessionRegistry: @unchecked Sendable {
             throw DaemonWireError.daemonError(code: "SESSION_NOT_FOUND", message: "Session '\(target)' not found.")
         }
         Self.mergeBoundedAttributes(attributes, into: &session.attributes)
+        if let updatedTitle = session.attributes["title"], !updatedTitle.isEmpty {
+            session.title = updatedTitle
+        }
     }
 
     private static func mergeBoundedAttributes(_ incoming: [String: String], into target: inout [String: String]) {
@@ -317,6 +325,9 @@ final class SessionRegistry: @unchecked Sendable {
     func writeInput(to sessionKey: String, data: Data) {
         guard let session = sessions[sessionKey] else { return }
         session.write(data)
+        if session.isInputBackpressured {
+            updateInputFlowControl(for: sessionKey)
+        }
     }
 
     func resize(sessionKey: String, columns: UInt16, rows: UInt16, widthPx: UInt16 = 0, heightPx: UInt16 = 0) {
@@ -341,6 +352,21 @@ final class SessionRegistry: @unchecked Sendable {
             attachedClients[sessionKey] = [:]
         }
         attachedClients[sessionKey]?[bridge.id] = bridge
+        updateReadFlowControl(for: sessionKey)
+        updateInputFlowControl(for: sessionKey)
+    }
+
+    func updateInputFlowControl(for sessionKey: String) {
+        guard let session = sessions[sessionKey],
+              let bridges = attachedClients[sessionKey] else { return }
+        let shouldPause = session.isInputBackpressured
+        for bridge in bridges.values {
+            if shouldPause {
+                bridge.suspendInputReading()
+            } else {
+                bridge.resumeInputReading()
+            }
+        }
     }
 
     func detachClient(id: UUID, from sessionKey: String) {

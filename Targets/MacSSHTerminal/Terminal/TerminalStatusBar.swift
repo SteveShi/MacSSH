@@ -103,7 +103,7 @@ struct TerminalStatusBar: View {
         if isTerminalRunning {
             let duration: String
             if let start = connectedAt {
-                duration = " \(durationString(from: start, to: now))"
+                duration = " \(formatSessionDuration(from: start, to: now))"
             } else {
                 duration = ""
             }
@@ -124,7 +124,7 @@ struct TerminalStatusBar: View {
             case .connecting: return String(localized: "连接中…")
             case .connected:
                 guard let start = connectedAt else { return String(localized: "已连接") }
-                return "\(String(localized: "已连接")) \(durationString(from: start, to: now))"
+                return "\(String(localized: "已连接")) \(formatSessionDuration(from: start, to: now))"
             case .failed(let reason):
                 return "\(String(localized: "连接失败")): \(reason)"
             }
@@ -149,17 +149,17 @@ struct TerminalStatusBar: View {
         let pct = Double(metrics.diskUsedBytes) / Double(metrics.diskTotalBytes) * 100
         return String(format: "%.0f%%", pct)
     }
+}
 
-    private func durationString(from start: Date, to now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        let secs = seconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
-        }
-        return String(format: "%d:%02d", minutes, secs)
+private func formatSessionDuration(from start: Date, to now: Date) -> String {
+    let seconds = max(0, Int(now.timeIntervalSince(start)))
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    let secs = seconds % 60
+    if hours > 0 {
+        return String(format: "%d:%02d:%02d", hours, minutes, secs)
     }
+    return String(format: "%d:%02d", minutes, secs)
 }
 
 // MARK: - Local Terminal Status Bar (Berth Parity)
@@ -172,9 +172,13 @@ struct LocalTerminalStatusBar: View {
         case exitedError
     }
 
+    private static var defaultShellName: String {
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
+    }
+
     let tab: LocalTerminalTab
     var isDarkMode: Bool = true
-    @State private var shellName: String = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").lastPathComponent
+    @State private var shellName: String = LocalTerminalStatusBar.defaultShellName
 
     static func statusDotKind(isProcessExited: Bool, exitCode: Int32?) -> StatusDotKind {
         guard isProcessExited else { return .running }
@@ -194,7 +198,7 @@ struct LocalTerminalStatusBar: View {
 
     private func statusText(now: Date) -> String {
         if !tab.isProcessExited {
-            return "\(String(localized: "Connected")) \(durationString(from: tab.connectedAt, to: now))"
+            return "\(String(localized: "Connected")) \(formatSessionDuration(from: tab.connectedAt, to: now))"
         }
         if let code = tab.exitCode, code != 0 {
             return String(localized: "Exited (code \(code))")
@@ -271,6 +275,7 @@ struct LocalTerminalStatusBar: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
         .task(id: "\(tab.id.uuidString)-\(tab.connectedAt.timeIntervalSince1970)") {
+            shellName = Self.defaultShellName
             while !Task.isCancelled {
                 if tab.isProcessExited { break }
                 let snapshot = await LocalProcessMonitor.shared.refreshProcessSnapshot(for: tab)
@@ -283,17 +288,6 @@ struct LocalTerminalStatusBar: View {
                 try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
-    }
-
-    private func durationString(from start: Date, to now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        let secs = seconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
-        }
-        return String(format: "%d:%02d", minutes, secs)
     }
 }
 

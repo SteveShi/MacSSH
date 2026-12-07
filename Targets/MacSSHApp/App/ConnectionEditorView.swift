@@ -4,6 +4,7 @@ import SSH2Kit
 struct ConnectionEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SSHConnection
+    @State private var portText: String
     @State private var password: String = ""
     @State private var didLoadPassword: Bool = false
     @State private var showingThemePicker: Bool = false
@@ -12,6 +13,7 @@ struct ConnectionEditorView: View {
     init(connection: SSHConnection?, onSave: @escaping (SSHConnection) -> Void) {
         let base = connection ?? SSHConnection(name: "", host: "", port: 22, username: "")
         _draft = State(initialValue: base)
+        _portText = State(initialValue: String(base.port))
         self.onSave = onSave
     }
 
@@ -43,8 +45,15 @@ struct ConnectionEditorView: View {
                         Image(systemName: "number")
                             .foregroundStyle(.blue)
                             .frame(width: 20)
-                        TextField(String(localized: "Port"), value: $draft.port, format: .number.grouping(.never))
+                        TextField(String(localized: "Port"), text: $portText)
                             .frame(width: 80)
+                            .onChange(of: portText) { _, newValue in
+                                let digits = newValue.filter(\.isNumber)
+                                if digits != newValue {
+                                    portText = digits
+                                }
+                                draft.port = Int(digits) ?? 0
+                            }
                     }
                 } header: {
                     Text(String(localized: "Server Address"))
@@ -167,8 +176,8 @@ struct ConnectionEditorView: View {
                         } else if password.isEmpty {
                             // Empty password field = user cleared it → remove stored password.
                             KeychainStore.deletePassword(account: draft.keychainAccount)
-                        } else {
-                            KeychainStore.savePassword(password, account: draft.keychainAccount)
+                        } else if !KeychainStore.savePassword(password, account: draft.keychainAccount) {
+                            ToastManager.shared.show(String(localized: "Failed to save password to Keychain"), preset: .error, duration: 3.0)
                         }
                         onSave(draft)
                         ToastManager.shared.show(String(localized: "Connection saved"), message: draft.displayName, preset: .done)

@@ -1,4 +1,3 @@
-import AppKit
 import Darwin
 import Foundation
 
@@ -197,11 +196,20 @@ private enum MacSSHCLI {
 
         var payloadBytes: [UInt8] = []
         var appendEnter = false
+        var literalOnly = false
         var index = 0
 
         while index < tokens.count {
             let token = tokens[index]
+            if literalOnly {
+                payloadBytes.append(contentsOf: token.utf8)
+                index += 1
+                continue
+            }
             switch token {
+            case "--":
+                literalOnly = true
+                index += 1
             case "text":
                 guard index + 1 < tokens.count else {
                     throw CLIError.invalidUsage("'text' requires a string argument.")
@@ -222,6 +230,9 @@ private enum MacSSHCLI {
                 appendEnter = true
                 index += 1
             default:
+                if token.hasPrefix("-") {
+                    throw CLIError.invalidUsage("Unknown flag '\(token)'. Use '--' before literal strings starting with '-'.")
+                }
                 // Shorthand literal string support: `macssh send <target> "<string>" [--enter]`
                 payloadBytes.append(contentsOf: token.utf8)
                 index += 1
@@ -441,8 +452,11 @@ private enum MacSSHCLI {
         }
 
         let parsed = try parseSSHTarget(spec)
-        let finalPort = explicitPort ?? parsed.port
-        let finalUser = explicitUser ?? parsed.user ?? lookupSavedSSHUsername(host: parsed.host, port: finalPort)
+        let savedProfile = (explicitPort == nil || explicitUser == nil)
+            ? lookupSavedSSHProfile(host: parsed.host, port: explicitPort ?? parsed.port)
+            : nil
+        let finalPort = explicitPort ?? parsed.port ?? savedProfile?.port
+        let finalUser = explicitUser ?? parsed.user ?? savedProfile?.username
 
         var components = URLComponents()
         components.scheme = "macssh"
@@ -467,9 +481,7 @@ private enum MacSSHCLI {
         openProcess.waitUntilExit()
 
         if openProcess.terminationStatus != 0 {
-            if !NSWorkspace.shared.open(url) {
-                throw CLIError.executionFailed("Failed to open \(url.absoluteString) in MacSSH.app.")
-            }
+            throw CLIError.executionFailed("Failed to open \(url.absoluteString) in MacSSH.")
         }
         print("Opening \(url.absoluteString) in MacSSH...")
     }
@@ -560,9 +572,9 @@ private enum MacSSHCLI {
         let username: String
     }
 
-    /// Looks up a saved connection's username by `host` and optional `port` so `macssh ssh <host>`
-    /// reuses existing credentials instead of falling back to a fabricated default username.
-    private static func lookupSavedSSHUsername(host: String, port: UInt16?) -> String? {
+    /// Looks up a saved connection's username and port by `host` and optional `port` so `macssh ssh <host>`
+    /// reuses existing credentials instead of falling back to a fabricated default username or mismatched port.
+    private static func lookupSavedSSHProfile(host: String, port: UInt16?) -> (username: String?, port: UInt16?)? {
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
@@ -579,11 +591,21 @@ private enum MacSSHCLI {
             }
             return true
         }
-        if let portMatch = matches.first(where: { $0.port == Int(port ?? 22) }) {
-            return portMatch.username.isEmpty ? nil : portMatch.username
+        if let port {
+            guard let portMatch = matches.first(where: { $0.port == Int(port) }) else { return nil }
+            let user = portMatch.username.isEmpty ? nil : portMatch.username
+            let validPort = (1...65535).contains(portMatch.port) ? UInt16(portMatch.port) : nil
+            return (user, validPort)
         }
         if matches.count == 1 {
-            return matches[0].username.isEmpty ? nil : matches[0].username
+            let profile = matches[0]
+            let user = profile.username.isEmpty ? nil : profile.username
+            let validPort = (1...65535).contains(profile.port) ? UInt16(profile.port) : nil
+            return (user, validPort)
+        }
+        if let defaultMatch = matches.first(where: { $0.port == 22 }) {
+            let user = defaultMatch.username.isEmpty ? nil : defaultMatch.username
+            return (user, 22)
         }
         return nil
     }

@@ -18,8 +18,12 @@ struct SettingsView: View {
     @State private var syncSuccess: Bool = true
     @State private var isSyncing: Bool = false
     @State private var importErrorMessage: String?
-    
-    private let syncDateFormatter: DateFormatter = {
+    @State private var draftMasterPassword: String = ""
+    @State private var draftGithubToken: String = ""
+    @State private var draftGithubGistId: String = ""
+    @State private var draftDropboxToken: String = ""
+
+    private static let syncDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .medium
@@ -65,7 +69,7 @@ struct SettingsView: View {
                 }
                 .tag(Tab.general)
             
-            AppearanceSettingsTab(settings: settings, model: model, activeThemeTarget: $activeThemeTarget)
+            AppearanceSettingsTab(settings: settings, activeThemeTarget: $activeThemeTarget)
                 .tabItem {
                     Label(Tab.appearance.label, systemImage: Tab.appearance.icon)
                 }
@@ -216,7 +220,8 @@ struct SettingsView: View {
 
             Section {
                 Toggle(String(localized: "Load Previous Terminal History"), isOn: $settings.restoreLocalTerminalHistory)
-                if settings.restoreLocalTerminalHistory {
+                    .disabled(settings.keepLocalSessionsAlive)
+                if settings.restoreLocalTerminalHistory && !settings.keepLocalSessionsAlive {
                     Stepper(value: $settings.scrollbackHistoryLimit, in: 1000...50000, step: 1000) {
                         HStack {
                             Text(String(localized: "History Line Limit"))
@@ -235,7 +240,11 @@ struct SettingsView: View {
             } header: {
                 Text(String(localized: "Session History"))
             } footer: {
-                Text(String(localized: "Automatically restores the previous output history and scrollback buffer when reopening local terminal tabs."))
+                if settings.keepLocalSessionsAlive {
+                    Text(String(localized: "Disabled while 'Keep Local Sessions Alive in Background' is active (background daemon preserves live scrollback)."))
+                } else {
+                    Text(String(localized: "Automatically restores the previous output history and scrollback buffer when reopening local terminal tabs."))
+                }
             }
 
             Section {
@@ -307,52 +316,61 @@ struct SettingsView: View {
             Section {
                 Toggle(String(localized: "Encrypt Sync Data"), isOn: $settings.syncEncryptData)
                 if settings.syncEncryptData {
-                    SecureField(String(localized: "Sync Master Password"), text: $settings.syncMasterPassword)
+                    SecureField(String(localized: "Sync Master Password"), text: $draftMasterPassword)
+                        .onSubmit { commitSyncCredentials() }
                 }
             } header: {
                 Text(String(localized: "Security"))
             }
 
             Section {
-                SecureField(String(localized: "Personal Access Token"), text: $settings.syncGithubToken)
-                TextField(String(localized: "Gist ID (Optional)"), text: $settings.syncGithubGistId)
+                SecureField(String(localized: "Personal Access Token"), text: $draftGithubToken)
+                    .onSubmit { commitSyncCredentials() }
+                TextField(String(localized: "Gist ID (Optional)"), text: $draftGithubGistId)
+                    .onSubmit { commitSyncCredentials() }
                 
+                let cleanGithubToken = draftGithubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanGistId = draftGithubGistId.trimmingCharacters(in: .whitespacesAndNewlines)
+
                 HStack(spacing: 12) {
                     Button(String(localized: "Upload to Gist")) {
                         Task {
                             await performGistSync(upload: true)
                         }
                     }
-                    .disabled(isSyncing || settings.syncGithubToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
+                    .disabled(isSyncing || cleanGithubToken.isEmpty || (settings.syncEncryptData && draftMasterPassword.isEmpty))
                     
                     Button(String(localized: "Download & Merge")) {
                         Task {
                             await performGistSync(upload: false)
                         }
                     }
-                    .disabled(isSyncing || settings.syncGithubToken.isEmpty || settings.syncGithubGistId.isEmpty)
+                    .disabled(isSyncing || cleanGithubToken.isEmpty || cleanGistId.isEmpty)
                 }
             } header: {
                 Text(String(localized: "GitHub Gist"))
             }
 
             Section {
-                SecureField(String(localized: "Access Token"), text: $settings.syncDropboxToken)
-                
+                SecureField(String(localized: "Access Token"), text: $draftDropboxToken)
+                    .onSubmit { commitSyncCredentials() }
+
+                let cleanDropboxToken = draftDropboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
+
                 HStack(spacing: 12) {
                     Button(String(localized: "Upload to Dropbox")) {
                         Task {
                             await performDropboxSync(upload: true)
                         }
                     }
-                    .disabled(isSyncing || settings.syncDropboxToken.isEmpty || (settings.syncEncryptData && settings.syncMasterPassword.isEmpty))
+                    .disabled(isSyncing || cleanDropboxToken.isEmpty || (settings.syncEncryptData && draftMasterPassword.isEmpty))
                     
                     Button(String(localized: "Download & Merge")) {
                         Task {
                             await performDropboxSync(upload: false)
                         }
                     }
-                    .disabled(isSyncing || settings.syncDropboxToken.isEmpty)
+                    .disabled(isSyncing || cleanDropboxToken.isEmpty)
                 }
             } header: {
                 Text(String(localized: "Dropbox"))
@@ -361,7 +379,7 @@ struct SettingsView: View {
             Section {
                 LabeledContent(String(localized: "Last Sync Time")) {
                     if let lastTime = settings.syncLastTime {
-                        Text(syncDateFormatter.string(from: lastTime))
+                        Text(Self.syncDateFormatter.string(from: lastTime))
                     } else {
                         Text(String(localized: "Never"))
                             .foregroundStyle(.secondary)
@@ -389,16 +407,47 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            draftMasterPassword = settings.syncMasterPassword
+            draftGithubToken = settings.syncGithubToken
+            draftGithubGistId = settings.syncGithubGistId
+            draftDropboxToken = settings.syncDropboxToken
+        }
+        .onDisappear {
+            commitSyncCredentials()
+        }
+    }
+
+    private func commitSyncCredentials() {
+        let trimmedGithubToken = draftGithubToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGistId = draftGithubGistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDropboxToken = draftDropboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        draftGithubToken = trimmedGithubToken
+        draftGithubGistId = trimmedGistId
+        draftDropboxToken = trimmedDropboxToken
+
+        if settings.syncMasterPassword != draftMasterPassword {
+            settings.syncMasterPassword = draftMasterPassword
+        }
+        if settings.syncGithubToken != trimmedGithubToken {
+            settings.syncGithubToken = trimmedGithubToken
+        }
+        if settings.syncGithubGistId != trimmedGistId {
+            settings.syncGithubGistId = trimmedGistId
+        }
+        if settings.syncDropboxToken != trimmedDropboxToken {
+            settings.syncDropboxToken = trimmedDropboxToken
+        }
     }
 
     private func decodeSyncedPayload(_ data: Data) async throws -> Data {
         if let contentString = String(data: data, encoding: .utf8), contentString.hasPrefix("MACSSH_ENC:") {
-            guard !settings.syncMasterPassword.isEmpty else {
+            guard !draftMasterPassword.isEmpty else {
                 throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Data is encrypted. Please provide your master password.")])
             }
             let decryptedString = try await EncryptionHelper.decryptAsync(
                 encryptedText: contentString,
-                password: settings.syncMasterPassword
+                password: draftMasterPassword
             )
             guard let decryptedData = decryptedString.data(using: .utf8) else {
                 throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert decrypted text to data")])
@@ -413,28 +462,30 @@ struct SettingsView: View {
 
     private func performGistSync(upload: Bool) async {
         guard !isSyncing else { return }
+        commitSyncCredentials()
         isSyncing = true
         defer { isSyncing = false }
 
         syncStatus = String(localized: "Syncing...")
         syncSuccess = true
         do {
-            let password = settings.syncEncryptData ? settings.syncMasterPassword : nil
+            let password = settings.syncEncryptData ? draftMasterPassword : nil
             if upload {
                 let gistId = try await GistSyncService.upload(
-                    token: settings.syncGithubToken,
-                    gistId: settings.syncGithubGistId,
+                    token: draftGithubToken,
+                    gistId: draftGithubGistId,
                     connections: model.connections,
                     password: password
                 )
+                draftGithubGistId = gistId
                 settings.syncGithubGistId = gistId
                 syncStatus = String(localized: "Successfully uploaded to Gist.")
                 settings.syncLastTime = Date()
                 settings.syncLastStatus = String(localized: "Success (Gist Upload)")
             } else {
                 let data = try await GistSyncService.download(
-                    token: settings.syncGithubToken,
-                    gistId: settings.syncGithubGistId
+                    token: draftGithubToken,
+                    gistId: draftGithubGistId
                 )
                 let finalData = try await decodeSyncedPayload(data)
                 try model.importConnectionsData(finalData, mode: .merge)
@@ -452,16 +503,17 @@ struct SettingsView: View {
 
     private func performDropboxSync(upload: Bool) async {
         guard !isSyncing else { return }
+        commitSyncCredentials()
         isSyncing = true
         defer { isSyncing = false }
 
         syncStatus = String(localized: "Syncing...")
         syncSuccess = true
         do {
-            let password = settings.syncEncryptData ? settings.syncMasterPassword : nil
+            let password = settings.syncEncryptData ? draftMasterPassword : nil
             if upload {
                 try await DropboxSyncService.upload(
-                    token: settings.syncDropboxToken,
+                    token: draftDropboxToken,
                     connections: model.connections,
                     password: password
                 )
@@ -469,7 +521,7 @@ struct SettingsView: View {
                 settings.syncLastTime = Date()
                 settings.syncLastStatus = String(localized: "Success (Dropbox Upload)")
             } else {
-                let data = try await DropboxSyncService.download(token: settings.syncDropboxToken)
+                let data = try await DropboxSyncService.download(token: draftDropboxToken)
                 let finalData = try await decodeSyncedPayload(data)
                 try model.importConnectionsData(finalData, mode: .merge)
                 syncStatus = String(localized: "Successfully downloaded and merged from Dropbox.")
@@ -492,7 +544,11 @@ struct SettingsView: View {
         panel.nameFieldStringValue = "connections.json"
         panel.title = String(localized: "Export Connections")
         if panel.runModal() == .OK, let url = panel.url {
-            model.exportConnections(to: url)
+            if model.exportConnections(to: url) {
+                ToastManager.shared.show(String(localized: "Connections exported"), preset: .done, duration: 2.0)
+            } else {
+                ToastManager.shared.show(String(localized: "Failed to export connections"), preset: .error, duration: 3.0)
+            }
         }
     }
 
@@ -553,7 +609,6 @@ struct SettingsView: View {
 
 private struct AppearanceSettingsTab: View {
     @Bindable var settings: AppSettings
-    @Bindable var model: AppModel
     @Binding var activeThemeTarget: SettingsView.ThemePickerTarget?
 
     var body: some View {

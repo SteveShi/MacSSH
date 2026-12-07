@@ -1,6 +1,9 @@
 import SwiftUI
 import Observation
+import os
 import SSH2Kit
+
+private let settingsLog = Logger(subsystem: "com.steveshi.macssh", category: "AppSettings")
 
 extension Notification.Name {
     static let terminalAppearanceDidChange = Notification.Name("terminalAppearanceDidChange")
@@ -23,17 +26,6 @@ final class AppSettings {
                 return String(localized: "Light")
             case .dark:
                 return String(localized: "Dark")
-            }
-        }
-
-        var colorScheme: ColorScheme? {
-            switch self {
-            case .system:
-                return nil
-            case .light:
-                return .light
-            case .dark:
-                return .dark
             }
         }
     }
@@ -83,20 +75,6 @@ final class AppSettings {
         static let restoreLocalTerminalHistory = "restoreLocalTerminalHistory"
         static let scrollbackHistoryLimit = "scrollbackHistoryLimit"
         static let keepLocalSessionsAlive = "keepLocalSessionsAlive"
-        static let showLocalInspector = "showLocalInspector"
-        static let showRemoteInspector = "showRemoteInspector"
-    }
-
-    var showLocalInspector: Bool {
-        didSet {
-            UserDefaults.standard.set(showLocalInspector, forKey: Keys.showLocalInspector)
-        }
-    }
-
-    var showRemoteInspector: Bool {
-        didSet {
-            UserDefaults.standard.set(showRemoteInspector, forKey: Keys.showRemoteInspector)
-        }
     }
 
     var fontSize: Double {
@@ -231,16 +209,19 @@ final class AppSettings {
         if let stored = KeychainStore.loadPassword(account: account), !stored.isEmpty {
             resolved = stored
         } else if let legacy = UserDefaults.standard.string(forKey: legacyKey), !legacy.isEmpty {
-            KeychainStore.savePassword(legacy, account: account)
-            UserDefaults.standard.removeObject(forKey: legacyKey)
+            if KeychainStore.savePassword(legacy, account: account) {
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+            }
             resolved = legacy
         } else {
             resolved = ""
         }
 
-        secretCacheLock.lock()
-        secretCache[account] = resolved
-        secretCacheLock.unlock()
+        if !resolved.isEmpty {
+            secretCacheLock.lock()
+            secretCache[account] = resolved
+            secretCacheLock.unlock()
+        }
         return resolved
     }
 
@@ -251,8 +232,8 @@ final class AppSettings {
 
         if value.isEmpty {
             KeychainStore.deletePassword(account: account)
-        } else {
-            KeychainStore.savePassword(value, account: account)
+        } else if !KeychainStore.savePassword(value, account: account) {
+            settingsLog.warning("Failed to save Keychain secret for account \(account, privacy: .public)")
         }
     }
 
@@ -333,8 +314,6 @@ final class AppSettings {
         syncMasterPassword = Self.loadSecret(account: SyncSecretAccounts.masterPassword, legacyKey: Keys.syncMasterPassword)
         syncLastTime = defaults.object(forKey: Keys.syncLastTime) as? Date
         syncLastStatus = defaults.string(forKey: Keys.syncLastStatus) ?? ""
-        showLocalInspector = defaults.object(forKey: Keys.showLocalInspector) as? Bool ?? false
-        showRemoteInspector = defaults.object(forKey: Keys.showRemoteInspector) as? Bool ?? true
     }
 
     private static let cachedAvailableFontsLock = NSLock()
@@ -395,28 +374,6 @@ final class AppSettings {
         Self.cachedAvailableFonts = resolved
         Self.cachedAvailableFontsLock.unlock()
         return resolved
-    }
-
-    var backgroundColor: Color {
-        switch theme {
-        case .system:
-            return Color(NSColor.textBackgroundColor)
-        case .light:
-            return Color.white
-        case .dark:
-            return Color.black
-        }
-    }
-
-    var textColor: Color {
-        switch theme {
-        case .system:
-            return Color.primary
-        case .light:
-            return Color.black
-        case .dark:
-            return Color.green
-        }
     }
 
     private func save() {

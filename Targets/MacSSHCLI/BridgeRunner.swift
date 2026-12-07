@@ -241,8 +241,7 @@ public enum BridgeRunner {
 
         var stdoutQueue = NonBlockingByteQueue()
         var socketWriteQueue = NonBlockingByteQueue()
-        var socketReadBuffer = Data()
-        var socketReadOffset = 0
+        var socketReadBuffer = FrameReadBuffer()
 
         var pollFDs = [
             pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
@@ -291,9 +290,16 @@ public enum BridgeRunner {
 
             // Priority 1: Incoming bytes from STDIN (Ctrl+C / interactive typing must NEVER starve behind flood output).
             if (pollFDs[0].revents & Int16(POLLIN)) != 0 {
-                while !socketWriteFailed && socketWriteQueue.byteCount < socketWriteHighWater {
-                    let bytesRead = Darwin.read(STDIN_FILENO, &inputBuffer, inputBuffer.count)
+                var stdinReadThisTurn = 0
+                let maxStdinReadPerTurn = 64 * 1024
+
+                while stdinReadThisTurn < maxStdinReadPerTurn &&
+                        !socketWriteFailed &&
+                        socketWriteQueue.byteCount < socketWriteHighWater {
+                    let readLimit = min(inputBuffer.count, maxStdinReadPerTurn - stdinReadThisTurn)
+                    let bytesRead = Darwin.read(STDIN_FILENO, &inputBuffer, readLimit)
                     if bytesRead > 0 {
+                        stdinReadThisTurn += bytesRead
                         let chunk = Data(bytes: inputBuffer, count: bytesRead)
                         if let frame = try? UnixSocketWire.encodeFrame(kind: .streamInput, payload: chunk) {
                             socketWriteQueue.enqueue(frame)
@@ -412,60 +418,38 @@ public enum BridgeRunner {
                 }
 
                 // Parse all complete frames received so far.
-                while (socketReadBuffer.count - socketReadOffset) >= 5 {
-                    let length: UInt32 = socketReadBuffer.withUnsafeBytes { raw in
-                        raw.loadUnaligned(fromByteOffset: socketReadOffset, as: UInt32.self).bigEndian
-                    }
-                    let totalLength = Int(length)
-                    guard totalLength >= 1, totalLength <= DaemonProtocol.maxFrameByteCount else {
+                frameLoop: while !shouldExit {
+                    switch socketReadBuffer.nextFrame() {
+                    case .incomplete:
+                        break frameLoop
+                    case .invalid:
                         shouldExit = true
-                        break
-                    }
-                    let frameTotalBytes = 4 + totalLength
-                    if (socketReadBuffer.count - socketReadOffset) < frameTotalBytes {
-                        break
-                    }
-                    guard let kind = DaemonFrameKind(rawValue: socketReadBuffer[socketReadOffset + 4]) else {
-                        shouldExit = true
-                        break
-                    }
-                    let payloadLength = totalLength - 1
-                    let payloadStart = socketReadOffset + 5
-                    let frameEnd = socketReadOffset + frameTotalBytes
-                    let payload = payloadLength > 0 ? socketReadBuffer.subdata(in: payloadStart..<frameEnd) : Data()
-                    socketReadOffset = frameEnd
-
-                    switch kind {
-                    case .streamOutput:
-                        if !payload.isEmpty {
-                            stdoutQueue.enqueue(payload)
-                            if case .error = stdoutQueue.flush(to: STDOUT_FILENO, maxBytes: 64 * 1024) {
-                                shouldExit = true
+                        break frameLoop
+                    case .frame(let kind, let payload):
+                        switch kind {
+                        case .streamOutput:
+                            if !payload.isEmpty {
+                                stdoutQueue.enqueue(payload)
+                                if case .error = stdoutQueue.flush(to: STDOUT_FILENO, maxBytes: 64 * 1024) {
+                                    shouldExit = true
+                                }
                             }
+                        case .streamSessionExit:
+                            exitCode = UnixSocketWire.decodeExitPayload(payload)
+                            drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)
+                            shouldExit = true
+                        case .controlResponse:
+                            if case .error(_, let message) = try? UnixSocketWire.decodeControlResponse(payload) {
+                                let errBytes = Array("macssh-cli bridge error: \(message)\r\n".utf8)
+                                try? UnixSocketWire.writeAll(fd: STDERR_FILENO, bytes: errBytes)
+                            }
+                        default:
+                            break
                         }
-                    case .streamSessionExit:
-                        exitCode = UnixSocketWire.decodeExitPayload(payload)
-                        drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)
-                        shouldExit = true
-                    case .controlResponse:
-                        if case .error(_, let message) = try? UnixSocketWire.decodeControlResponse(payload) {
-                            let errBytes = Array("macssh-cli bridge error: \(message)\r\n".utf8)
-                            try? UnixSocketWire.writeAll(fd: STDERR_FILENO, bytes: errBytes)
-                        }
-                    default:
-                        break
                     }
-
-                    if shouldExit { break }
                 }
 
-                if socketReadOffset >= socketReadBuffer.count {
-                    socketReadBuffer.removeAll(keepingCapacity: true)
-                    socketReadOffset = 0
-                } else if socketReadOffset >= 65536 {
-                    socketReadBuffer.removeSubrange(0..<socketReadOffset)
-                    socketReadOffset = 0
-                }
+                socketReadBuffer.compact()
 
                 if socketReadEOF && !shouldExit {
                     drainStdoutBeforeExit(&stdoutQueue, fd: STDOUT_FILENO)

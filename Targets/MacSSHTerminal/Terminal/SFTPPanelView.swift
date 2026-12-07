@@ -65,7 +65,7 @@ struct SFTPPanelView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     
-                    if case .loading = model.status {
+                    if model.isLoadingDirectory {
                         ProgressView().controlSize(.small)
                             .transition(.opacity)
                     }
@@ -90,7 +90,7 @@ struct SFTPPanelView: View {
                             
                             if !item.isDirectory {
                                 if let size = item.size {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
                                         .font(.system(size: 10))
                                         .foregroundStyle(.tertiary)
                                 }

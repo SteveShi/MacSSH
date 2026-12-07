@@ -7,6 +7,7 @@ import MactermKit
 @MainActor
 final class LocalTerminalTab: Identifiable {
     let id: UUID
+    private(set) var daemonSessionKey: String
     /// Whether this tab's shell process is backed by `macsshd` (decided at tab creation or restart).
     var isDaemonBacked: Bool
     private weak var appSettings: AppSettings?
@@ -15,7 +16,7 @@ final class LocalTerminalTab: Identifiable {
     var name: String {
         didSet {
             guard name != oldValue, isDaemonBacked else { return }
-            let sessionKey = id.uuidString
+            let sessionKey = daemonSessionKey
             let updatedTitle = name
             titleSyncTask?.cancel()
             titleSyncTask = Task {
@@ -60,8 +61,7 @@ final class LocalTerminalTab: Identifiable {
     var splitDirection: SessionTab.SplitDirection = .right
     var splitSurface: GhosttySurfaceView?
     var isSplitDaemonBacked: Bool = false
-
-    var splitSessionKey: String { "\(id.uuidString)-split" }
+    private(set) var splitSessionKey: String?
 
     /// Returns the currently focused terminal surface (split pane if first responder, else primary).
     var activeSurface: GhosttySurfaceView {
@@ -101,12 +101,14 @@ final class LocalTerminalTab: Identifiable {
 
     init(
         id: UUID = UUID(),
+        daemonSessionKey: String? = nil,
         name: String,
         surfaceView: GhosttySurfaceView,
         isDaemonBacked: Bool = false,
         settings: AppSettings? = nil
     ) {
         self.id = id
+        self.daemonSessionKey = daemonSessionKey ?? id.uuidString
         self.name = name
         self.surfaceView = surfaceView
         self.isDaemonBacked = isDaemonBacked
@@ -124,17 +126,14 @@ final class LocalTerminalTab: Identifiable {
         configureSurfaceEvents(for: surfaceView, isSplitSurface: false)
     }
 
-    convenience init(number: Int, surfaceView: GhosttySurfaceView, isDaemonBacked: Bool = false, settings: AppSettings? = nil) {
-        self.init(id: UUID(), name: "Terminal \(number)", surfaceView: surfaceView, isDaemonBacked: isDaemonBacked, settings: settings)
-    }
-
     func split(direction: SessionTab.SplitDirection) {
         if isSplit {
             closeSplit(killDaemonSession: isSplitDaemonBacked)
         }
         let settings = appSettings ?? AppSettings()
+        let newSplitKey = "\(daemonSessionKey)-split-\(UUID().uuidString.lowercased())"
         let built = Self.makeSurfaceConfig(
-            sessionKey: splitSessionKey,
+            sessionKey: newSplitKey,
             title: "\(name) (Split)",
             workingDirectory: currentDirectoryPath,
             settings: settings
@@ -152,6 +151,7 @@ final class LocalTerminalTab: Identifiable {
         setupMenuBuilder(for: surface, localTab: self)
         configureSurfaceEvents(for: surface, isSplitSurface: true)
         self.splitSurface = surface
+        self.splitSessionKey = built.isDaemonBacked ? newSplitKey : nil
         self.isSplitDaemonBacked = built.isDaemonBacked
         self.splitDirection = direction
         self.isSplit = true
@@ -159,13 +159,14 @@ final class LocalTerminalTab: Identifiable {
 
     func closeSplit(killDaemonSession: Bool = true) {
         let shouldKill = killDaemonSession && isSplitDaemonBacked
+        let targetKey = self.splitSessionKey
         let oldSplit = self.splitSurface
         self.isSplit = false
         self.isSplitDaemonBacked = false
+        self.splitSessionKey = nil
         self.splitSurface = nil
         oldSplit?.tearDown()
-        if shouldKill {
-            let targetKey = splitSessionKey
+        if shouldKill, let targetKey {
             Task {
                 await DaemonClient.shared.closeSession(target: targetKey)
             }
@@ -176,8 +177,12 @@ final class LocalTerminalTab: Identifiable {
     /// Preserves `macsshd` persistence when `keepLocalSessionsAlive` is enabled.
     func restart() {
         let settings = appSettings ?? AppSettings()
+        let previousDaemonKey: String? = (isDaemonBacked && !isProcessExited) ? daemonSessionKey : nil
+        if previousDaemonKey != nil {
+            self.daemonSessionKey = UUID().uuidString
+        }
         let built = Self.makeSurfaceConfig(
-            sessionKey: id.uuidString,
+            sessionKey: daemonSessionKey,
             title: name,
             workingDirectory: currentDirectoryPath,
             settings: settings
@@ -208,6 +213,11 @@ final class LocalTerminalTab: Identifiable {
         self.surfaceView = newSurface
 
         oldSurface.tearDown()
+        if let previousDaemonKey {
+            Task {
+                await DaemonClient.shared.closeSession(target: previousDaemonKey)
+            }
+        }
     }
 
     /// Marks the primary local shell process as exited without discarding terminal output.

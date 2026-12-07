@@ -6,11 +6,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check-deps:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       updates_available: ${{ steps.check-deps.outputs.updates_available }}
       latest_libssh2: ${{ steps.check-deps.outputs.latest_libssh2 }}
@@ -19,7 +21,7 @@ jobs:
       macterm_updated: ${{ steps.check-deps.outputs.macterm_updated }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check Dependencies Versions
         id: check-deps
@@ -90,61 +92,49 @@ jobs:
                   f.write(f"macterm_updated={'true' if macterm_needs_update else 'false'}\n")
           EOF
 
-  build-and-release:
+  bump-and-push:
     needs: check-deps
     if: needs.check-deps.outputs.updates_available == 'true'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Setup Tuist
-        uses: jdx/mise-action@v4
-
-      - name: Set up Xcode
-        uses: SteveShi/setup-xcode@v2
-        with:
-          xcode-version: 'latest-stable'
-
-      - name: Build and Release App
+      - name: Bump Versions and Push to Main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LATEST_LIBSSH2_VER: ${{ needs.check-deps.outputs.latest_libssh2 }}
           LATEST_GHOSTTY_VER: ${{ needs.check-deps.outputs.latest_ghostty }}
           SSH2_UPDATED: ${{ needs.check-deps.outputs.ssh2_updated }}
           MACTERM_UPDATED: ${{ needs.check-deps.outputs.macterm_updated }}
-          SPARKLE_SECRET: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
 
-          # Update dependency versions in Project.swift
           if [ "$SSH2_UPDATED" = "true" ]; then
-            python3 -c "import re, os; ver=os.environ['LATEST_LIBSSH2_VER']; f=open('Project.swift','r'); c=f.read(); f.close(); c=re.sub(r'(SSH2Kit\.git\",\s*from:\s*\")[^\"]+(\")', r'\g<1>' + ver + r'\2', c); f=open('Project.swift','w'); f.write(c); f.close()"
+            python3 -c "import re, os; ver=os.environ['LATEST_LIBSSH2_VER']; f=open('Project.swift','r',encoding='utf-8'); c=f.read(); f.close(); c=re.sub(r'(SSH2Kit\.git\",\s*from:\s*\")[^\"]+(\")', r'\g<1>' + ver + r'\2', c); f=open('Project.swift','w',encoding='utf-8'); f.write(c); f.close()"
           fi
           if [ "$MACTERM_UPDATED" = "true" ]; then
-            python3 -c "import re, os; ver=os.environ['LATEST_GHOSTTY_VER']; f=open('Project.swift','r'); c=f.read(); f.close(); c=re.sub(r'(MactermKit\.git\",\s*from:\s*\")[^\"]+(\")', r'\g<1>' + ver + r'\2', c); f=open('Project.swift','w'); f.write(c); f.close()"
+            python3 -c "import re, os; ver=os.environ['LATEST_GHOSTTY_VER']; f=open('Project.swift','r',encoding='utf-8'); c=f.read(); f.close(); c=re.sub(r'(MactermKit\.git\",\s*from:\s*\")[^\"]+(\")', r'\g<1>' + ver + r'\2', c); f=open('Project.swift','w',encoding='utf-8'); f.write(c); f.close()"
           fi
 
-          # Get current versions
           CURRENT_APP_VER=$(grep '"MARKETING_VERSION"' Project.swift | head -n 1 | sed -E 's/.*"MARKETING_VERSION": "([^"]+)".*/\1/')
           CURRENT_BUILD_VER=$(grep '"CURRENT_PROJECT_VERSION"' Project.swift | head -n 1 | sed -E 's/.*"CURRENT_PROJECT_VERSION": "([^"]+)".*/\1/')
 
           IFS='.' read -r -a APP_PARTS <<< "$CURRENT_APP_VER"
-          NEXT_APP_PATCH=$((APP_PARTS[2] + 1))
+          NEXT_APP_PATCH=$((10#${APP_PARTS[2]} + 1))
           NEXT_APP_VER="${APP_PARTS[0]}.${APP_PARTS[1]}.${NEXT_APP_PATCH}"
-          NEXT_BUILD_VER=$((APP_PARTS[0] * 10000 + APP_PARTS[1] * 100 + NEXT_APP_PATCH))
+          NEXT_BUILD_VER=$((10#${APP_PARTS[0]} * 10000 + 10#${APP_PARTS[1]} * 100 + NEXT_APP_PATCH))
 
-          echo "Bumping app version: $CURRENT_APP_VER -> $NEXT_APP_VER"
-          echo "Bumping build version: $CURRENT_BUILD_VER -> $NEXT_BUILD_VER"
+          echo "Bumping app version: $CURRENT_APP_VER -> $NEXT_APP_VER ($CURRENT_BUILD_VER -> $NEXT_BUILD_VER)"
 
-          # Apply version updates
-          sed -i '' "s/\"MARKETING_VERSION\": \"$CURRENT_APP_VER\"/\"MARKETING_VERSION\": \"$NEXT_APP_VER\"/g" Project.swift
-          sed -i '' "s/\"CURRENT_PROJECT_VERSION\": \"$CURRENT_BUILD_VER\"/\"CURRENT_PROJECT_VERSION\": \"$NEXT_BUILD_VER\"/g" Project.swift
+          sed -i "s/\"MARKETING_VERSION\": \"$CURRENT_APP_VER\"/\"MARKETING_VERSION\": \"$NEXT_APP_VER\"/g" Project.swift
+          sed -i "s/\"CURRENT_PROJECT_VERSION\": \"$CURRENT_BUILD_VER\"/\"CURRENT_PROJECT_VERSION\": \"$NEXT_BUILD_VER\"/g" Project.swift
 
-          # Prepend CHANGELOG.md
           cat <<EOF | sed 's/^          //' > changelog_temp.md
           ## [${NEXT_APP_VER}] - $(date +%Y-%m-%d)
 
@@ -160,131 +150,17 @@ jobs:
           ---
           EOF
 
-          # Extract English and Chinese Release Notes
-          sed -n '1,/### Chinese/p' changelog_temp.md | grep -v "### Chinese" > release_notes_en.md
-          sed -n '/### Chinese/,$p' changelog_temp.md | sed '1d' > release_notes_zh.md
-
-          if [ ! -s release_notes_zh.md ]; then cp release_notes_en.md release_notes_zh.md; fi
-          if [ ! -s release_notes_en.md ]; then cp changelog_temp.md release_notes_en.md; fi
-
-          # Generate release_notes.md for Release notes-file body
-          cat release_notes_en.md > release_notes.md
-          echo -e "\n---\n" >> release_notes.md
-          cat release_notes_zh.md >> release_notes.md
-
           cat changelog_temp.md CHANGELOG.md > changelog_merged.md
           mv changelog_merged.md CHANGELOG.md
           rm changelog_temp.md
 
-          # Regenerate Xcode Project and resolve packages
-          export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
-          eval "$(mise activate bash 2>/dev/null || true)"
-          tuist generate --no-open
+          python3 scripts/check_invariants.py
 
-          # Build release bundle
-          xcodebuild -scheme MacSSH -configuration Release -derivedDataPath BuildData build
-
-          # Locate compiled App and sign it
-          APP_PATH=$(find BuildData/Build/Products/Release -name "MacSSH.app" -type d | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "CRITICAL ERROR: MacSSH.app not found!"
-            exit 1
-          fi
-
-          echo "Applying deep ad-hoc signature..."
-          codesign --force --deep -s - "$APP_PATH"
-
-          # Zip executable app bundle
-          APP_DIR=$(dirname "$APP_PATH")
-          APP_NAME=$(basename "$APP_PATH")
-          ZIP_NAME="MacSSH-${NEXT_APP_VER}-arm64.zip"
-          DMG_NAME="MacSSH-${NEXT_APP_VER}-arm64.dmg"
-
-          cd "$APP_DIR"
-          zip -qy -r "$GITHUB_WORKSPACE/$ZIP_NAME" "$APP_NAME"
-          cd -
-
-          # Create DMG
-          rm -rf dmg_root
-          mkdir -p dmg_root
-          cp -R "$APP_PATH" dmg_root/
-          hdiutil create -volname "MacSSH" -srcfolder dmg_root -ov -format UDZO "$DMG_NAME"
-          rm -rf dmg_root
-
-          # Generate Sparkle Appcast
-          SPARKLE_VERSION=$(gh api repos/sparkle-project/Sparkle/releases/latest --jq '.tag_name' | sed 's/^v//')
-          curl -fL -H "User-Agent: curl" -o Sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
-          tar -xf Sparkle.tar.xz
-
-          CLEAN_KEY=$(echo "$SPARKLE_SECRET" | sed 's/EdDSAPrivateKey://' | tr -dc 'A-Za-z0-9+/=')
-          
-          if [ -z "$CLEAN_KEY" ]; then
-            echo "ERROR: SPARKLE_PRIVATE_KEY secret is missing!"
-            exit 1
-          fi
-
-          mkdir -p deploy
-          cp "$ZIP_NAME" deploy/
-          cp release_notes_en.md "deploy/release_notes_en.md"
-          cp release_notes_zh.md "deploy/release_notes_zh.md"
-          cp release_notes_en.md "deploy/release_notes.md"
-          
-          export DYLD_FRAMEWORK_PATH="$PWD"
-          
-          echo "$CLEAN_KEY" | ./bin/generate_appcast \
-            --ed-key-file - \
-            --download-url-prefix "https://github.com/SteveShi/MacSSH/releases/download/v${NEXT_APP_VER}/" \
-            deploy/
-          
-          if [ -f "deploy/appcast.xml" ]; then
-            mv deploy/appcast.xml .
-            sed -i.bak '/<description>/d' appcast.xml
-            sed -i.bak '/<sparkle:releaseNotesLink>/d' appcast.xml
-            
-            EN_LINK="https://github.com/SteveShi/MacSSH/releases/download/v${NEXT_APP_VER}/release_notes_en.md"
-            ZH_LINK="https://github.com/SteveShi/MacSSH/releases/download/v${NEXT_APP_VER}/release_notes_zh.md"
-            
-            sed -i.bak "/<enclosure/i\\
-            <sparkle:releaseNotesLink xml:lang=\"en\">$EN_LINK</sparkle:releaseNotesLink>" appcast.xml
-            sed -i.bak "/<enclosure/i\\
-            <sparkle:releaseNotesLink xml:lang=\"zh-Hans\">$ZH_LINK</sparkle:releaseNotesLink>" appcast.xml
-            
-            rm appcast.xml.bak
-          else
-            echo "ERROR: generate_appcast failed to produce appcast.xml."
-            exit 1
-          fi
-
-          # Configure Git and push (Do this BEFORE creating release)
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Project.swift CHANGELOG.md
-          git commit -m "Auto bump dependencies and version to ${NEXT_APP_VER} [skip ci]"
+          git commit -m "Auto bump dependencies and version to ${NEXT_APP_VER}"
           git pull --rebase origin main || true
           git push origin main
 
-          # Create Release and upload assets
-          gh release create "v${NEXT_APP_VER}" \
-            "$ZIP_NAME" \
-            "$DMG_NAME" \
-            appcast.xml \
-            release_notes_en.md \
-            release_notes_zh.md \
-            --title "Release v${NEXT_APP_VER}" \
-            --notes-file release_notes.md
-
-          # Update Homebrew tap Cask
-          SHA256=$(shasum -a 256 "$DMG_NAME" | awk '{print $1}')
-          
-          git clone https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/SteveShi/homebrew-tap.git tap-repo
-          cd tap-repo
-          
-          sed -i '' "s/version \".*\"/version \"${NEXT_APP_VER}\"/" Casks/macssh.rb
-          sed -i '' -E "s/sha256 (\"[a-f0-9]+\"|:no_check)/sha256 \"$SHA256\"/" Casks/macssh.rb
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Casks/macssh.rb
-          git commit -m "Update macssh to ${NEXT_APP_VER}"
-          git push
-          cd -
+          gh workflow run release.yml --ref main

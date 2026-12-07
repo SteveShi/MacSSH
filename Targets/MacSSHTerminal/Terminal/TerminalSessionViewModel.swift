@@ -29,17 +29,16 @@ final class TerminalSessionViewModel {
     var rememberPassword: Bool = false
     var usePublicKey: Bool = false
     var keyPath: String = ""
-    var keyPassphrase: String = ""
     var hostKeyPrompt: HostKeyPrompt?
     /// Incremented/set once host key verification has succeeded so `TerminalView` can safely start the Ghostty SSH PTY.
     var hostKeyVerifiedToken: UUID? = nil
-    var lastErrorMessage: String = ""
     var connectedAt: Date? = nil
 
     var metrics: SystemMetrics = SystemMetrics()
     private let monitorTaskHolder = TaskHolder()
     private let connectTaskHolder = TaskHolder()
     private let forceRefreshTaskHolder = TaskHolder()
+    private var disconnectTask: Task<Void, Never>?
     var appModel: AppModel? = nil
     var settings: AppSettings? = nil
     private var reconnectAttempts: Int = 0
@@ -125,9 +124,9 @@ final class TerminalSessionViewModel {
     else
         echo "Processes: 0"
     fi
-    echo "Disk: $(df -Pk / 2>/dev/null | tail -n 1 | awk '{print $2*1024, $3*1024}')"
+    echo "Disk: $(df -Pk / 2>/dev/null | tail -n 1 | awk '{printf "%.0f %.0f\n", $2*1024, $3*1024}')"
     if [ -f /proc/net/dev ]; then
-        echo "Net_Dev: $(tail -n +3 /proc/net/dev | awk -F'[: ]+' '$1 != "" && $1 != "lo" {rx+=$2; tx+=$10} END {print rx+0, tx+0}')"
+        echo "Net_Dev: $(tail -n +3 /proc/net/dev | awk '{ sub(/^[ \t]+/, ""); split($0, a, /[: \t]+/); if (a[1] != "" && a[1] != "lo") { rx += a[2]; tx += a[10] } } END { printf "%.0f %.0f\n", rx+0, tx+0 }')"
     else
         echo "Net_Dev: 0 0"
     fi
@@ -215,9 +214,13 @@ final class TerminalSessionViewModel {
         status = .connecting
 
         let auth = makeAuth()
+        let pendingDisconnect = disconnectTask
+        disconnectTask = nil
 
         connectTaskHolder.task = Task { [weak self] in
             guard let self else { return }
+            await pendingDisconnect?.value
+            if Task.isCancelled { return }
             do {
                 _ = try await self.session.connect(
                     host: self.connection.host,
@@ -237,23 +240,8 @@ final class TerminalSessionViewModel {
                     // for an explicit user decision before starting Ghostty SSH PTY.
                     self.hostKeyPrompt = HostKeyPrompt(host: self.connection.host, status: status)
                 case .authFailed:
-                    if case .password = auth, let defaultKey = self.connection.defaultKeyPath {
-                        let fallbackAuth = SSHAuth.publicKey(path: defaultKey, passphrase: nil)
-                        do {
-                            _ = try await self.session.connect(
-                                host: self.connection.host,
-                                port: self.connection.port,
-                                username: self.connection.username,
-                                auth: fallbackAuth,
-                                openShell: false,
-                                allowAgentFallback: true
-                            )
-                            if Task.isCancelled { return }
-                            self.onConnectedSuccessfully(auth: fallbackAuth, persistPassword: false)
-                            return
-                        } catch {
-                            // Fallback auth failed; host key already passed verification so allow interactive PTY login.
-                        }
+                    if await self.tryDefaultKeyFallbackAfterPasswordFailure(auth: auth, error: error) {
+                        return
                     }
                     // Host key succeeded (otherwise we would have received .hostKeyNotTrusted).
                     // Allow interactive Ghostty SSH PTY so user can enter interactive password/passphrase/2FA.
@@ -292,8 +280,7 @@ final class TerminalSessionViewModel {
             self.appModel?.recordHistory(for: self.connection.id, isSuccess: false)
         }
         self.status = .failed(errorDescription)
-        self.lastErrorMessage = errorDescription
-        
+
         let shouldAutoReconnect = (settings?.autoReconnect ?? AppSettings().autoReconnect)
         if allowsAutoReconnect, shouldAutoReconnect, reconnectAttempts < maxReconnectAttempts {
             reconnectAttempts += 1
@@ -314,12 +301,17 @@ final class TerminalSessionViewModel {
         } else {
             shouldReplace = false
         }
+        hostKeyPrompt = nil
         connectTaskHolder.cancel()
         hostKeyVerifiedToken = nil
         status = .connecting
         let auth = makeAuth()
+        let pendingDisconnect = disconnectTask
+        disconnectTask = nil
         connectTaskHolder.task = Task { [weak self] in
             guard let self else { return }
+            await pendingDisconnect?.value
+            if Task.isCancelled { return }
             do {
                 _ = try await self.session.acceptHostKeyAndConnect(
                     replace: shouldReplace,
@@ -331,23 +323,8 @@ final class TerminalSessionViewModel {
                 self.onConnectedSuccessfully(auth: auth, persistPassword: true)
             } catch let error as SSHError {
                 if Task.isCancelled { return }
-                if case .authFailed = error, case .password = auth, let defaultKey = self.connection.defaultKeyPath {
-                    let fallbackAuth = SSHAuth.publicKey(path: defaultKey, passphrase: nil)
-                    do {
-                        _ = try await self.session.connect(
-                            host: self.connection.host,
-                            port: self.connection.port,
-                            username: self.connection.username,
-                            auth: fallbackAuth,
-                            openShell: false,
-                            allowAgentFallback: true
-                        )
-                        if Task.isCancelled { return }
-                        self.onConnectedSuccessfully(auth: fallbackAuth, persistPassword: false)
-                        return
-                    } catch {
-                        // Fallback auth failed
-                    }
+                if await self.tryDefaultKeyFallbackAfterPasswordFailure(auth: auth, error: error) {
+                    return
                 }
                 // Host key has been persisted to known_hosts; let interactive Ghostty PTY prompt if auth failed.
                 if case .authFailed = error {
@@ -370,7 +347,9 @@ final class TerminalSessionViewModel {
         forceRefreshTaskHolder.cancel()
         sftpViewModel.cancelAll()
         session.cancelActiveOperation()
-        Task { [session] in
+        let prevDisconnect = disconnectTask
+        disconnectTask = Task { [session] in
+            await prevDisconnect?.value
             await session.disconnect()
         }
         status = .idle
@@ -402,7 +381,7 @@ final class TerminalSessionViewModel {
                     consecutiveFailures = 0
 
                     if let self {
-                        let timeInterval = now.timeIntervalSince(self.lastPollTime)
+                        let timeInterval = max(0.1, now.timeIntervalSince(self.lastPollTime))
                         self.lastPollTime = now
                         self.parseMetrics(output, timeInterval: timeInterval, prevCpu: &self.lastCpuTicks, prevNet: &self.lastNetBytes)
                     } else {
@@ -492,7 +471,7 @@ final class TerminalSessionViewModel {
             newMetrics.uptimeSeconds = Int(uptimeStr.trimmingCharacters(in: .decimalDigits.inverted)) ?? 0
         }
 
-        if let cpuModel = parsedValues["CPU_Model"] {
+        if let cpuModel = parsedValues["CPU_Model"], !cpuModel.isEmpty {
             newMetrics.cpuModel = cpuModel
         }
 
@@ -529,24 +508,33 @@ final class TerminalSessionViewModel {
         let buffersKb = UInt64(parsedValues["Buffers"] ?? "0") ?? 0
         let cachedKb = UInt64(parsedValues["Cached"] ?? "0") ?? 0
 
-        newMetrics.memoryTotalBytes = memTotalKb * 1024
+        func kbToBytesSaturating(_ kb: UInt64) -> UInt64 {
+            let (bytes, overflow) = kb.multipliedReportingOverflow(by: 1024)
+            return overflow ? UInt64.max : bytes
+        }
+        func addSaturating(_ a: UInt64, _ b: UInt64) -> UInt64 {
+            let (sum, overflow) = a.addingReportingOverflow(b)
+            return overflow ? UInt64.max : sum
+        }
+
+        newMetrics.memoryTotalBytes = kbToBytesSaturating(memTotalKb)
         if memAvailableKb > 0 {
-            newMetrics.memoryUsedBytes = memTotalKb > memAvailableKb ? (memTotalKb - memAvailableKb) * 1024 : 0
+            newMetrics.memoryUsedBytes = memTotalKb > memAvailableKb ? kbToBytesSaturating(memTotalKb - memAvailableKb) : 0
         } else {
-            let overhead = memFreeKb + buffersKb + cachedKb
-            newMetrics.memoryUsedBytes = memTotalKb > overhead ? (memTotalKb - overhead) * 1024 : 0
+            let overhead = addSaturating(addSaturating(memFreeKb, buffersKb), cachedKb)
+            newMetrics.memoryUsedBytes = memTotalKb > overhead ? kbToBytesSaturating(memTotalKb - overhead) : 0
         }
 
         let swapTotalKb = UInt64(parsedValues["Swap_Total"] ?? "0") ?? 0
         let swapFreeKb = UInt64(parsedValues["Swap_Free"] ?? "0") ?? 0
-        newMetrics.swapTotalBytes = swapTotalKb * 1024
-        newMetrics.swapUsedBytes = swapTotalKb >= swapFreeKb ? (swapTotalKb - swapFreeKb) * 1024 : 0
+        newMetrics.swapTotalBytes = kbToBytesSaturating(swapTotalKb)
+        newMetrics.swapUsedBytes = swapTotalKb >= swapFreeKb ? kbToBytesSaturating(swapTotalKb - swapFreeKb) : 0
 
         if let diskStr = parsedValues["Disk"] {
             let parts = diskStr.split(separator: " ").compactMap { UInt64($0) }
             if parts.count == 2 {
                 newMetrics.diskTotalBytes = parts[0]
-                newMetrics.diskUsedBytes = parts[1]
+                newMetrics.diskUsedBytes = min(parts[1], parts[0])
             }
         }
 
@@ -606,34 +594,47 @@ final class TerminalSessionViewModel {
         return newMetrics
     }
 
-    private func normalizeKeyPath(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return trimmed }
-        let expanded = (trimmed as NSString).expandingTildeInPath
-        if expanded.hasSuffix(".pub") {
-            let privCandidate = String(expanded.dropLast(4))
-            if FileManager.default.fileExists(atPath: privCandidate) {
-                return privCandidate
-            }
+    private func tryDefaultKeyFallbackAfterPasswordFailure(
+        auth: SSHAuth,
+        error: SSHError
+    ) async -> Bool {
+        guard case .authFailed = error,
+              case .password = auth,
+              let defaultKey = self.connection.defaultKeyPath else {
+            return false
         }
-        return expanded
+        let fallbackAuth = SSHAuth.publicKey(
+            path: GhosttyTerminalView.normalizedPrivateKeyPath(defaultKey),
+            passphrase: nil
+        )
+        do {
+            _ = try await self.session.connect(
+                host: self.connection.host,
+                port: self.connection.port,
+                username: self.connection.username,
+                auth: fallbackAuth,
+                openShell: false,
+                allowAgentFallback: true
+            )
+            if Task.isCancelled { return true }
+            self.onConnectedSuccessfully(auth: fallbackAuth, persistPassword: false)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func makeAuth() -> SSHAuth {
         if usePublicKey, !keyPath.isEmpty {
-            let normalized = normalizeKeyPath(keyPath)
-            let passphrase = keyPassphrase.isEmpty ? nil : keyPassphrase
-            return .publicKey(path: normalized, passphrase: passphrase)
+            return .publicKey(path: GhosttyTerminalView.normalizedPrivateKeyPath(keyPath), passphrase: nil)
         }
         if !password.isEmpty {
             return .password(password, remember: rememberPassword)
         }
         if !keyPath.isEmpty {
-            let normalized = normalizeKeyPath(keyPath)
-            let passphrase = keyPassphrase.isEmpty ? nil : keyPassphrase
-            return .publicKey(path: normalized, passphrase: passphrase)
+            return .publicKey(path: GhosttyTerminalView.normalizedPrivateKeyPath(keyPath), passphrase: nil)
         } else if let defaultKey = connection.defaultKeyPath {
-            return .publicKey(path: normalizeKeyPath(defaultKey), passphrase: nil)
+            return .publicKey(path: GhosttyTerminalView.normalizedPrivateKeyPath(defaultKey), passphrase: nil)
         }
         return .password(password, remember: rememberPassword)
     }
@@ -642,7 +643,9 @@ final class TerminalSessionViewModel {
         if case .password(let pwd, let remember) = auth {
             let account = connection.keychainAccount
             if remember {
-                KeychainStore.savePassword(pwd, account: account)
+                if !pwd.isEmpty && KeychainStore.loadPassword(account: account) != pwd {
+                    KeychainStore.savePassword(pwd, account: account)
+                }
             } else {
                 KeychainStore.deletePassword(account: account)
             }

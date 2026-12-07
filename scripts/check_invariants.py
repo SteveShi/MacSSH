@@ -38,9 +38,21 @@ def extract_brace_block(text: str, start_idx: int) -> str | None:
     if open_idx == -1:
         return None
     depth = 0
+    in_string = False
+    escaped = False
     for idx in range(open_idx, len(text)):
         ch = text[idx]
-        if ch == "{":
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
@@ -209,7 +221,7 @@ def check_settings_integrity(errors: list[str]) -> None:
     """INV-05: Every persisted setting must be wired to functional code; sync secrets stay out of UserDefaults."""
     settings_path = TARGETS / "MacSSHApp/App/AppSettings.swift"
     settings_code = strip_swift_comments(settings_path.read_text(encoding="utf-8"))
-    props = re.findall(r"^\s*var\s+(\w+)\s*:\s*[^\{]+\{\s*didSet\b", settings_code, re.M)
+    props = re.findall(r"^\s*var\s+(\w+)\s*:[^\{\n]+\{\s*didSet\b", settings_code, re.M)
     if not props:
         errors.append("INV-05: Failed to extract persisted properties from AppSettings.swift")
         return

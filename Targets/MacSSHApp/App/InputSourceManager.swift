@@ -1,10 +1,13 @@
+import AppKit
 import Carbon
 import os.log
 
 /// Encapsulates macOS input source (input method) management via the TIS API.
+@MainActor
 enum InputSourceManager {
 
     private static let logger = Logger(subsystem: "com.steveshi.macssh", category: "InputSource")
+    private static var pendingWorkItems: [DispatchWorkItem] = []
 
     /// Represents a single enabled keyboard input source.
     struct InputSource: Identifiable, Hashable, Sendable {
@@ -82,17 +85,24 @@ enum InputSourceManager {
     static func applyDefaultInputSource(id: String) {
         guard !id.isEmpty else { return }
 
+        for item in pendingWorkItems {
+            item.cancel()
+        }
+        pendingWorkItems.removeAll()
+
         // Phase 1: Immediate switch
         selectInputSource(id: id)
 
-        // Phase 2: After RunLoop tick (when WindowServer finalizes Key Window & TSM context)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            selectInputSource(id: id)
-        }
-
-        // Phase 3: Defensive confirmation pass
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            selectInputSource(id: id)
+        // Phase 2 & 3: Cancellable follow-up passes gated on app focus
+        for delay in [0.05, 0.2] {
+            var itemRef: DispatchWorkItem?
+            let workItem = DispatchWorkItem {
+                guard let item = itemRef, !item.isCancelled, NSApp.isActive else { return }
+                selectInputSource(id: id)
+            }
+            itemRef = workItem
+            pendingWorkItems.append(workItem)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
         }
     }
 }

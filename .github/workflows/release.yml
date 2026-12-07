@@ -8,42 +8,57 @@ on:
       - 'CHANGELOG.md'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   inspect:
     name: Inspect Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.get_version.outputs.VERSION }}
+      build_number: ${{ steps.get_version.outputs.BUILD_NUMBER }}
       version_tag: ${{ steps.get_version.outputs.VERSION_TAG }}
       skipped: ${{ steps.check_version.outputs.skipped }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Invariant Checks
+        run: python3 scripts/check_invariants.py
 
       - name: Extract Version from Changelog
         id: get_version
         run: |
+          set -euo pipefail
           VERSION=$(sed -n '/## \[/p' CHANGELOG.md | head -n 1 | cut -d'[' -f2 | cut -d']' -f1)
-          if [ -z "$VERSION" ]; then
-            echo "Error: Could not extract version from CHANGELOG.md"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: Invalid or missing semver version in CHANGELOG.md: '$VERSION'"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "VERSION_TAG=v$VERSION" >> $GITHUB_OUTPUT
-          echo "Detected Version: $VERSION"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          BUILD_NUMBER=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "VERSION_TAG=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected Version: $VERSION (build $BUILD_NUMBER)"
 
       - name: Check If Version Already Released
         id: check_version
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_TAG: ${{ steps.get_version.outputs.VERSION_TAG }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          TAG="v${{ steps.get_version.outputs.VERSION }}"
-          if gh release view "$TAG" >/dev/null 2>&1 && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-            echo "Version $TAG already exists. Skipping release."
-            echo "skipped=true" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if gh release view "$VERSION_TAG" >/dev/null 2>&1 && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "Version $VERSION_TAG already exists. Skipping release."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
           else
-            echo "skipped=false" >> $GITHUB_OUTPUT
+            echo "skipped=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -56,14 +71,20 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           lfs: true
 
       - name: Prepare Environment
+        env:
+          IN_VERSION: ${{ needs.inspect.outputs.version }}
+          IN_BUILD_NUMBER: ${{ needs.inspect.outputs.build_number }}
+          IN_VERSION_TAG: ${{ needs.inspect.outputs.version_tag }}
         run: |
-          echo "VERSION=${{ needs.inspect.outputs.version }}" >> $GITHUB_ENV
-          echo "VERSION_TAG=${{ needs.inspect.outputs.version_tag }}" >> $GITHUB_ENV
+          set -euo pipefail
+          echo "VERSION=$IN_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$IN_BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "VERSION_TAG=$IN_VERSION_TAG" >> "$GITHUB_ENV"
 
       - name: Set up Xcode
         uses: SteveShi/setup-xcode@v2
@@ -92,19 +113,20 @@ jobs:
 
       - name: Generate Xcode Project
         run: tuist generate --no-open
-          
+
       - name: Resolve Swift Packages
         run: |
           xcodebuild -resolvePackageDependencies -project MacSSH.xcodeproj -scheme MacSSH
 
       - name: Build arm64 Binary
         run: |
-          VERSION_CLEAN=${{ env.VERSION }}
+          set -euo pipefail
           xcodebuild -scheme MacSSH \
             -configuration Release \
             -destination 'generic/platform=macOS' \
             -derivedDataPath build \
-            MARKETING_VERSION=$VERSION_CLEAN \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             ARCHS="arm64" \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -112,44 +134,42 @@ jobs:
 
       - name: Package App (ZIP and DMG)
         run: |
+          set -euo pipefail
           rm -rf dmg_root deploy
           APP_PATH=$(find build/Build/Products/Release -name "MacSSH.app" -type d | head -n 1)
           if [ -z "$APP_PATH" ]; then
             echo "CRITICAL ERROR: MacSSH.app not found!"
             exit 1
           fi
-          APP_NAME=$(basename "$APP_PATH")
-          APP_DIR=$(dirname "$APP_PATH")
-          VERSION_CLEAN=${{ env.VERSION }}
-          ZIP_NAME="MacSSH-${VERSION_CLEAN}-arm64.zip"
-          DMG_NAME="MacSSH-${VERSION_CLEAN}-arm64.dmg"
-          
+          ZIP_NAME="MacSSH-${VERSION}-arm64.zip"
+          DMG_NAME="MacSSH-${VERSION}-arm64.dmg"
+
           echo "Applying deep ad-hoc signature to satisfy Sparkle validation..."
           codesign --force --deep -s - "$APP_PATH"
-          
-          cd "$APP_DIR"
-          zip -r "$GITHUB_WORKSPACE/$ZIP_NAME" "$APP_NAME"
-          cd -
-          
+          codesign --verify --deep --strict "$APP_PATH"
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$GITHUB_WORKSPACE/$ZIP_NAME"
+
           mkdir -p dmg_root
           cp -R "$APP_PATH" dmg_root/
           hdiutil create -volname "MacSSH" -srcfolder dmg_root -ov -format UDZO "$DMG_NAME"
-          
-          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-          echo "DMG_NAME=$DMG_NAME" >> $GITHUB_ENV
+          rm -rf dmg_root
+
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
 
       - name: Extract Release Notes (en & zh)
         run: |
-          VERSION_CLEAN=${{ env.VERSION }}
-          awk "/^## \[$VERSION_CLEAN\]/{flag=1;next} /^## \[/{flag=0} flag" CHANGELOG.md > full_notes.md
-          
+          set -euo pipefail
+          awk -v ver="$VERSION" 'index($0, "## [" ver "]") == 1 {flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md > full_notes.md
+
           if [ ! -s full_notes.md ]; then
-            echo "Release for version $VERSION_CLEAN. Check CHANGELOG.md for details." > release_notes_en.md
+            echo "Release for version $VERSION. Check CHANGELOG.md for details." > release_notes_en.md
             cp release_notes_en.md release_notes_zh.md
           else
-            sed -n '1,/### Chinese/p' full_notes.md | grep -v "### Chinese" > release_notes_en.md
-            sed -n '/### Chinese/,$p' full_notes.md | sed '1d' > release_notes_zh.md
-            
+            (sed -n '1,/### Chinese/p' full_notes.md | grep -v "### Chinese" || true) > release_notes_en.md
+            (sed -n '/### Chinese/,$p' full_notes.md | sed '1d' || true) > release_notes_zh.md
+
             if [ ! -s release_notes_zh.md ]; then cp release_notes_en.md release_notes_zh.md; fi
             if [ ! -s release_notes_en.md ]; then cp full_notes.md release_notes_en.md; fi
           fi
@@ -160,43 +180,58 @@ jobs:
           SPARKLE_SECRET: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          SPARKLE_VERSION=$(gh api repos/sparkle-project/Sparkle/releases/latest --jq '.tag_name' | sed 's/^v//')
-          curl -fL -H "User-Agent: curl" -o Sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          set -euo pipefail
+          SPARKLE_VERSION="2.7.0"
+          ASSET_NAME="Sparkle-${SPARKLE_VERSION}.tar.xz"
+          EXPECTED_DIGEST=$(gh api "repos/sparkle-project/Sparkle/releases/tags/${SPARKLE_VERSION}" \
+            --jq ".assets[] | select(.name == \"${ASSET_NAME}\") | .digest" | sed 's/^sha256://')
+          if [ -z "$EXPECTED_DIGEST" ] || [ "$EXPECTED_DIGEST" = "null" ]; then
+            echo "ERROR: Could not resolve SHA-256 digest for ${ASSET_NAME}."
+            exit 1
+          fi
+
+          curl -fsSL -H "User-Agent: curl" -o Sparkle.tar.xz \
+            "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/${ASSET_NAME}"
+          ACTUAL_DIGEST=$(shasum -a 256 Sparkle.tar.xz | awk '{print $1}')
+          if [ "$ACTUAL_DIGEST" != "$EXPECTED_DIGEST" ]; then
+            echo "ERROR: ${ASSET_NAME} checksum mismatch! expected=$EXPECTED_DIGEST actual=$ACTUAL_DIGEST"
+            exit 1
+          fi
+
           tar -xf Sparkle.tar.xz
 
-          CLEAN_KEY=$(echo "$SPARKLE_SECRET" | sed 's/EdDSAPrivateKey://' | tr -dc 'A-Za-z0-9+/=')
-          
+          CLEAN_KEY=$(printf '%s' "$SPARKLE_SECRET" | sed 's/EdDSAPrivateKey://' | tr -dc 'A-Za-z0-9+/=')
           if [ -z "$CLEAN_KEY" ]; then
             echo "ERROR: SPARKLE_PRIVATE_KEY secret is missing!"
             exit 1
           fi
 
           mkdir -p deploy
-          cp "${{ env.ZIP_NAME }}" deploy/
+          cp "$ZIP_NAME" deploy/
           cp release_notes_en.md "deploy/release_notes_en.md"
           cp release_notes_zh.md "deploy/release_notes_zh.md"
           cp release_notes_en.md "deploy/release_notes.md"
-          
+
           export DYLD_FRAMEWORK_PATH="$PWD"
-          
-          echo "$CLEAN_KEY" | ./bin/generate_appcast \
+
+          printf '%s\n' "$CLEAN_KEY" | ./bin/generate_appcast \
             --ed-key-file - \
-            --download-url-prefix "https://github.com/SteveShi/MacSSH/releases/download/${{ env.VERSION_TAG }}/" \
+            --download-url-prefix "https://github.com/SteveShi/MacSSH/releases/download/${VERSION_TAG}/" \
             deploy/
-          
+
           if [ -f "deploy/appcast.xml" ]; then
             mv deploy/appcast.xml .
             sed -i.bak '/<description>/d' appcast.xml
             sed -i.bak '/<sparkle:releaseNotesLink>/d' appcast.xml
-            
-            EN_LINK="https://github.com/SteveShi/MacSSH/releases/download/${{ env.VERSION_TAG }}/release_notes_en.md"
-            ZH_LINK="https://github.com/SteveShi/MacSSH/releases/download/${{ env.VERSION_TAG }}/release_notes_zh.md"
-            
+
+            EN_LINK="https://github.com/SteveShi/MacSSH/releases/download/${VERSION_TAG}/release_notes_en.md"
+            ZH_LINK="https://github.com/SteveShi/MacSSH/releases/download/${VERSION_TAG}/release_notes_zh.md"
+
             sed -i.bak "/<enclosure/i\\
             <sparkle:releaseNotesLink xml:lang=\"en\">$EN_LINK</sparkle:releaseNotesLink>" appcast.xml
             sed -i.bak "/<enclosure/i\\
             <sparkle:releaseNotesLink xml:lang=\"zh-Hans\">$ZH_LINK</sparkle:releaseNotesLink>" appcast.xml
-            
+
             rm appcast.xml.bak
           else
             echo "ERROR: generate_appcast failed to produce appcast.xml."
@@ -220,16 +255,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Checkout Homebrew Tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: SteveShi/homebrew-tap
+          path: tap-repo
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
       - name: Update Homebrew Cask
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          VERSION="${{ env.VERSION }}"
-          SHA256=$(shasum -a 256 "${{ env.DMG_NAME }}" | awk '{print $1}')
-          
-          git clone https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/SteveShi/homebrew-tap.git tap-repo
+          set -euo pipefail
+          SHA256=$(shasum -a 256 "$DMG_NAME" | awk '{print $1}')
+
           cd tap-repo
-          
           sed -i '' "s/version \".*\"/version \"$VERSION\"/" Casks/macssh.rb
           sed -i '' -E "s/sha256 (\"[a-f0-9]+\"|:no_check)/sha256 \"$SHA256\"/" Casks/macssh.rb
 
@@ -237,7 +275,7 @@ jobs:
             echo "ERROR: sha256 is still :no_check after update."
             exit 1
           fi
-          
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Casks/macssh.rb

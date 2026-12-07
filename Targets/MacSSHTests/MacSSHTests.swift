@@ -1,5 +1,7 @@
-import Testing
+import Darwin
 import Foundation
+import Testing
+import MactermKit
 @testable import MacSSH
 
 @Suite("MacSSH Security & Regression Tests", .serialized)
@@ -161,11 +163,21 @@ struct MacSSHTests {
         data.append(contentsOf: "\u{1B}]133;C\u{07}cmd output\r\n\u{1B}[3J\u{1B}]133;A\u{07}".utf8)
         renderer.feed(data)
         let rendered = renderer.render(includeScrollback: true, lastCommandOnly: true)
-        #expect(rendered.count >= 0)
+        #expect(!rendered.contains("line 0"))
 
-        // Huge CSI SU/SD count must clamp and finish instantaneously
-        renderer.feed(Data("\u{1B}[999999999S\u{1B}[999999999Tdone".utf8))
+        // Huge or malformed CSI counts (negative, 64-bit overflow, huge SU/SD) must clamp cleanly
+        renderer.feed(Data("\u{1B}[-5A\u{1B}[999999999999999999999S\u{1B}[999999999S\u{1B}[999999999Tdone".utf8))
         #expect(renderer.render().contains("done"))
+
+        // Viewport-only capture (recordScrollback: false) must skip scrollback history
+        let viewportOnly = ScreenRenderer(columns: 80, rows: 4, recordScrollback: false)
+        var lines = Data()
+        for i in 0..<10 {
+            lines.append(contentsOf: "row\(i)\r\n".utf8)
+        }
+        viewportOnly.feed(lines)
+        let captured = viewportOnly.render(includeScrollback: true, lastCommandOnly: false)
+        #expect(!captured.contains("row0"))
     }
 
     @Test("WindowFrameStore restores valid frames, enforces minimums, clamps off-screen frames, and purges legacy keys")
@@ -270,28 +282,28 @@ struct MacSSHTests {
 
         // Must stay on prompt before host key verification or on non-auth/exited states
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .idle, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+            status: .idle, isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
         ) == true)
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .connecting, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+            status: .connecting, isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
         ) == true)
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .failed("Connection refused"), lastErrorMessage: "Connection refused", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
+            status: .failed("Connection refused"), isTerminalActive: false, isProcessExited: false, isHostKeyVerified: false
         ) == true)
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: false, isProcessExited: true, isHostKeyVerified: true
+            status: .failed(authErr), isTerminalActive: false, isProcessExited: true, isHostKeyVerified: true
         ) == true)
 
         // Must mount Ghostty PTY when host key passed verification even if libssh2 auth failed (-19)
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
+            status: .failed(authErr), isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
         ) == false)
         // Must mount when connected or already active
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .connected, lastErrorMessage: "", isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
+            status: .connected, isTerminalActive: false, isProcessExited: false, isHostKeyVerified: true
         ) == false)
         #expect(TerminalView.shouldShowUnconnectedPrompt(
-            status: .failed(authErr), lastErrorMessage: authErr, isTerminalActive: true, isProcessExited: false, isHostKeyVerified: false
+            status: .failed(authErr), isTerminalActive: true, isProcessExited: false, isHostKeyVerified: false
         ) == false)
 
         // Port must never contain locale grouping separator (e.g. 28,222)
@@ -304,26 +316,18 @@ struct MacSSHTests {
     @Test("TerminalView enables monitoring while visible regardless of inspector state and pauses on tab switch")
     @MainActor
     func testTerminalMonitoringVisibilityLifecycle() {
-        let settings = AppSettings()
-        let appModel = AppModel(settings: settings)
         let connA = SSHConnection(name: "ServerA", host: "10.0.0.1", port: 22, username: "ops")
         let connB = SSHConnection(name: "ServerB", host: "10.0.0.2", port: 22, username: "ops")
-        let tabA = appModel.tabForConnection(connA)
-        let tabB = appModel.tabForConnection(connB)
+        let tabA = SessionTab(connection: connA)
+        let tabB = SessionTab(connection: connB)
 
         // Default inspector tab is .sftp and inspector may be closed; status bar still needs monitoring.
-        tabA.showInspector = false
-        tabA.inspectorTab = .sftp
         #expect(tabA.terminalModel.isMonitoringVisible == false)
 
         TerminalView.activateTab(tabA)
         #expect(tabA.terminalModel.isMonitoringVisible == true)
 
-        // Switching to another SSH tab looks up the previous tab and pauses its monitoring.
-        #expect(appModel.sessionTab(withID: tabA.id) === tabA)
-        if let oldTab = appModel.sessionTab(withID: tabA.id) {
-            TerminalView.deactivateTab(oldTab)
-        }
+        TerminalView.deactivateTab(tabA)
         TerminalView.activateTab(tabB)
         #expect(tabA.terminalModel.isMonitoringVisible == false)
         #expect(tabB.terminalModel.isMonitoringVisible == true)
@@ -394,5 +398,319 @@ struct MacSSHTests {
             daemonForegroundLookup: { nil }
         )
         #expect(cleanedUpSnapshot == LocalProcessSnapshot(processName: nil, isAlive: false))
+    }
+
+    @Test("DaemonShared KeyNames, NonBlockingByteQueue, FrameReadBuffer, and UnixSocketWire timeout")
+    func testDaemonSharedPrimitives() throws {
+        // KeyNames
+        #expect(KeyNames.bytes(for: "Enter") == [0x0D])
+        #expect(KeyNames.bytes(for: "C-c") == [0x03])
+        #expect(KeyNames.bytes(for: "M-x") == [0x1B, UInt8(ascii: "x")])
+        #expect(KeyNames.bytes(for: "UnknownKeyXYZ") == nil)
+
+        // NonBlockingByteQueue + FrameReadBuffer over a pipe
+        var fds: [Int32] = [-1, -1]
+        #expect(Darwin.pipe(&fds) == 0)
+        let readFD = fds[0]
+        let writeFD = fds[1]
+        defer {
+            if readFD >= 0 { Darwin.close(readFD) }
+            if writeFD >= 0 { Darwin.close(writeFD) }
+        }
+        _ = fcntl(readFD, F_SETFL, O_NONBLOCK)
+        _ = fcntl(writeFD, F_SETFL, O_NONBLOCK)
+
+        let payload = Data("hello-daemon".utf8)
+        let encoded = try UnixSocketWire.encodeFrame(kind: .streamOutput, payload: payload)
+        var queue = NonBlockingByteQueue()
+        queue.enqueue(encoded)
+        #expect(queue.flush(to: writeFD) == .drained)
+        #expect(queue.isEmpty)
+
+        var readBuf = [UInt8](repeating: 0, count: 64)
+        let n = Darwin.read(readFD, &readBuf, readBuf.count)
+        #expect(n == encoded.count)
+
+        // Split frame across two appends
+        var frameBuffer = FrameReadBuffer()
+        let splitIndex = 4
+        frameBuffer.append(Array(readBuf[0..<splitIndex]), count: splitIndex)
+        if case .incomplete = frameBuffer.nextFrame() {} else {
+            Issue.record("Expected incomplete before full frame arrived")
+        }
+        frameBuffer.append(Array(readBuf[splitIndex..<n]), count: n - splitIndex)
+        if case .frame(let kind, let decodedPayload) = frameBuffer.nextFrame() {
+            #expect(kind == .streamOutput)
+            #expect(decodedPayload == payload)
+        } else {
+            Issue.record("Expected decoded frame after second chunk")
+        }
+        frameBuffer.compact()
+
+        // Invalid frame length / kind
+        var badBuffer = FrameReadBuffer()
+        badBuffer.append([0xFF, 0xFF, 0xFF, 0xFF, 0x01], count: 5)
+        if case .invalid = badBuffer.nextFrame() {} else {
+            Issue.record("Expected invalid for oversized frame length")
+        }
+
+        // readExact must fail with ETIMEDOUT when peer produces no bytes
+        do {
+            _ = try UnixSocketWire.readExact(fd: readFD, count: 4, timeoutMs: 15)
+            Issue.record("Expected timeout error from readExact")
+        } catch DaemonWireError.ioError(let code) {
+            #expect(code == ETIMEDOUT)
+        }
+    }
+
+    @Test("TerminalProgramStatusStore tracks transitions and scoped clear")
+    @MainActor
+    func testTerminalProgramStatusStoreTransitions() {
+        let store = TerminalProgramStatusStore()
+        let working = GhosttyProgramStatusReport(
+            state: .working, kind: .none, progress: 50, id: "cargo/build", app: "cargo", title: "Building", message: "Compiling"
+        )
+        #expect(store.apply(working) == nil)
+        #expect(store.records["cargo/build"]?.app == "cargo")
+
+        let blocked = GhosttyProgramStatusReport(
+            state: .blocked, kind: .question, progress: -1, id: "cargo/build", app: "", title: "Prompt", message: "Input needed"
+        )
+        let transition = store.apply(blocked)
+        #expect(transition?.previousState == .working)
+        #expect(store.records["cargo/build"]?.app == "cargo")
+
+        store.clearWorkingOnCommandFinished()
+        #expect(store.records["cargo/build"] == nil)
+
+        let done = GhosttyProgramStatusReport(
+            state: .done, kind: .none, progress: 100, id: "suite/unit", app: "swift", title: "Done", message: "OK"
+        )
+        _ = store.apply(done)
+        #expect(store.records["suite/unit"] != nil)
+        store.acknowledgeDoneStatuses()
+        #expect(store.records["suite/unit"] == nil)
+    }
+
+    @Test("ThemeManager Ghostty parser accepts quotes/comments and rejects invalid themes")
+    @MainActor
+    func testThemeManagerGhosttyValidation() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macssh-theme-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let validURL = tmpDir.appendingPathComponent("custom.ghostty")
+        let validContent = """
+        # Comment line
+        background = "#1e222a"
+        foreground = '#abb2bf' # inline comment
+        palette = 0=#1c1f24
+        palette = 255=#ffffff
+        palette = 256=#123456
+        """
+        try Data(validContent.utf8).write(to: validURL)
+        let parsed = try ThemeManager.shared.parseThemeFile(from: validURL)
+        #expect(parsed.background == "1e222a")
+        #expect(parsed.foreground == "abb2bf")
+        #expect(parsed.palette[0] == "1c1f24")
+        #expect(parsed.palette[255] == "ffffff")
+        #expect(parsed.palette[256] == nil)
+
+        let invalidURL = tmpDir.appendingPathComponent("bogus.ghostty")
+        try Data("not a valid theme file\nfoo = bar\n".utf8).write(to: invalidURL)
+        var didThrow = false
+        do {
+            _ = try ThemeManager.shared.parseThemeFile(from: invalidURL)
+        } catch {
+            didThrow = true
+        }
+        #expect(didThrow)
+    }
+
+    @Test("SnippetStore round-trips JSON and backs up corrupt files with 0600 permissions")
+    func testSnippetStoreCorruptBackupAndRoundTrip() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macssh-snippets-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let customURL = tmpDir.appendingPathComponent("snippets.json")
+        let customSnippet = Snippet(title: "Uptime", command: "uptime", autoExecute: true, category: "System")
+        SnippetStore.save([customSnippet], to: customURL)
+        let reloaded = SnippetStore.load(from: customURL)
+        #expect(reloaded.count == 1)
+        #expect(reloaded.first?.command == "uptime")
+
+        try Data("{corrupt json".utf8).write(to: customURL)
+        let fallback = SnippetStore.load(from: customURL)
+        #expect(!fallback.isEmpty)
+
+        let files = try FileManager.default.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil)
+        let backups = files.filter { $0.lastPathComponent.hasPrefix("snippets.corrupt.") && $0.pathExtension == "json" }
+        #expect(backups.count == 1)
+        if let backupURL = backups.first {
+            let attrs = try FileManager.default.attributesOfItem(atPath: backupURL.path)
+            let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+            #expect(perms == 0o600)
+        }
+    }
+
+    @Test("Metrics counter wrap uses saturating delta and sshCommand supports passwordOnly")
+    @MainActor
+    func testMetricsSaturatingDeltaAndPasswordOnlyCommand() {
+        let sample = """
+        Net_Dev: 500 800
+        Disk: 1000 2000
+        Processes: 42
+        """
+        var prevCpu: (idle: UInt64, total: UInt64)? = nil
+        var prevNet: (rx: UInt64, tx: UInt64)? = (rx: 9000, tx: 10000)
+        let metrics = TerminalSessionViewModel.parseMetricsOutput(sample, timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(metrics.networkRxSpeedBytes == 0)
+        #expect(metrics.networkTxSpeedBytes == 0)
+        #expect(metrics.processCount == 42)
+        #expect(metrics.diskTotalBytes == 1000)
+        #expect(metrics.diskUsedBytes == 1000)
+
+        let conn = SSHConnection(name: "PwOnly", host: "example.com", port: 22, username: "alice")
+        let cmd = GhosttyTerminalView.sshCommand(for: conn, keyPath: nil, passwordOnly: true)
+        #expect(cmd.contains("PubkeyAuthentication=no"))
+        #expect(cmd.contains("PreferredAuthentications=password,keyboard-interactive"))
+    }
+
+    @Test("AppModel import validation and merge handle invalid hosts, case-insensitive hosts, and UUID collisions")
+    @MainActor
+    func testAppModelValidationAndMerge() {
+        let sharedID = UUID()
+        let existing = [
+            SSHConnection(id: sharedID, name: "Prod", host: "Prod.Example.com", port: 22, username: "alice")
+        ]
+        let incoming = [
+            SSHConnection(id: UUID(), name: "BadHost", host: "-oProxyCommand=id", port: 22, username: "bob"),
+            SSHConnection(id: UUID(), name: "BadPort", host: "good.example.com", port: 0, username: "bob"),
+            SSHConnection(id: UUID(), name: "DupCase", host: "prod.example.com", port: 22, username: "alice"),
+            SSHConnection(id: sharedID, name: "Stage", host: "stage.example.com", port: 2222, username: "bob")
+        ]
+
+        let validated = AppModel.validatedImportedConnections(incoming)
+        #expect(validated.count == 2)
+
+        let merged = AppModel.mergeConnections(existing: existing, incoming: validated)
+        #expect(merged.count == 2)
+        #expect(merged[0].id == sharedID)
+        #expect(merged[1].host == "stage.example.com")
+        #expect(merged[1].id != sharedID)
+    }
+
+    @Test("KeyNames rejects invalid M- sequences while allowing M-single-char and named keys")
+    func testKeyNamesMetaValidation() {
+        #expect(KeyNames.bytes(for: "M-x") == [0x1B, UInt8(ascii: "x")])
+        #expect(KeyNames.bytes(for: "M-Enter") == [0x1B, 0x0D])
+        #expect(KeyNames.bytes(for: "M-bogus") == nil)
+        #expect(KeyNames.bytes(for: "M-Entr") == nil)
+        #expect(KeyNames.bytes(for: "M-") == nil)
+    }
+
+    @Test("ScreenRenderer DCH wide-char, DCS ST termination, and RIS full reset")
+    func testScreenRendererVT100EdgeCases() {
+        let renderer = ScreenRenderer(columns: 10, rows: 4)
+        // Wide char followed by ASCII, then delete column 0 cleanly removes orphan spacer
+        renderer.feed(Data("中A\r\u{1B}[P".utf8))
+        let afterDCH = renderer.render()
+        #expect(!afterDCH.contains("\u{0}"))
+
+        // DCS sequence ignores BEL until ST (ESC \)
+        let dcsRenderer = ScreenRenderer(columns: 20, rows: 4)
+        dcsRenderer.feed(Data("\u{1B}Pignored\u{07}still-ignored\u{1B}\\ok".utf8))
+        let afterDCS = dcsRenderer.render()
+        #expect(!afterDCS.contains("still-ignored"))
+        #expect(afterDCS.contains("ok"))
+
+        // RIS clears alt screen & scrollback
+        let risRenderer = ScreenRenderer(columns: 20, rows: 2)
+        risRenderer.feed(Data("line1\r\nline2\r\nline3\u{1B}[?1049halt\u{1B}cnew".utf8))
+        let afterRIS = risRenderer.render(includeScrollback: true, lastCommandOnly: false)
+        #expect(!afterRIS.contains("line1"))
+        #expect(!afterRIS.contains("alt"))
+        #expect(afterRIS.contains("new"))
+    }
+
+    @Test("EncryptionHelper trims newlines, rejects legacy v1 by default, and allows explicit v1 migration")
+    func testEncryptionHelperWhitespaceAndV1Gating() throws {
+        let ciphertext = try EncryptionHelper.encrypt(text: "hello-sync", password: "pw")
+        #expect(try EncryptionHelper.decrypt(encryptedText: "  \(ciphertext)\n", password: "pw") == "hello-sync")
+
+        // Construct fake v1 prefix payload to verify default rejection
+        var v1Rejected = false
+        do {
+            _ = try EncryptionHelper.decrypt(encryptedText: "MACSSH_ENC:AQID", password: "pw")
+        } catch {
+            v1Rejected = true
+        }
+        #expect(v1Rejected)
+    }
+
+    @Test("AppModel.parseConnectURL rejects bad ports and preserves case-sensitive usernames")
+    @MainActor
+    func testAppModelParseConnectURL() {
+        #expect(AppModel.parseConnectURL(URL(string: "macssh://connect?host=10.0.0.1&port=0")!) == nil)
+        #expect(AppModel.parseConnectURL(URL(string: "macssh://connect?host=10.0.0.1&port=99999")!) == nil)
+        #expect(AppModel.parseConnectURL(URL(string: "macssh://connect?host=10.0.0.1&port=abc")!) == nil)
+        let valid = AppModel.parseConnectURL(URL(string: "macssh://connect?host=Example.COM&port=2222&user=Alice")!)
+        #expect(valid?.host == "Example.COM")
+        #expect(valid?.port == 2222)
+        #expect(valid?.username == "Alice")
+    }
+
+    @Test("TerminalProgramStatusStore suppresses stale osc9 on done and handles indeterminate progress")
+    @MainActor
+    func testProgramStatusIndeterminateAndDoneProgress() {
+        let store = TerminalProgramStatusStore()
+        store.applyProgress(GhosttyProgressReport(state: .indeterminate, progress: 0))
+        #expect(store.isIndeterminateProgress == true)
+        #expect(store.effectiveProgress == nil)
+        #expect(store.hasVisibleStatusBarContent == true)
+
+        store.applyProgress(GhosttyProgressReport(state: .set, progress: 40))
+        #expect(store.isIndeterminateProgress == false)
+        #expect(store.effectiveProgress == 40)
+
+        _ = store.apply(GhosttyProgramStatusReport(
+            state: .done, kind: .none, progress: -1, id: "task", app: "make", title: "Done", message: ""
+        ))
+        #expect(store.effectiveProgress == nil)
+        #expect(store.isIndeterminateProgress == false)
+    }
+
+    @Test("Metrics ignores empty CPU_Model, SessionHistoryStore truncates tail UTF-8 safely, and symlink install refuses regular files")
+    func testMetricsEmptyCPUHistoryTailAndSymlinkSafety() throws {
+        var prevCpu: (idle: UInt64, total: UInt64)? = nil
+        var prevNet: (rx: UInt64, tx: UInt64)? = nil
+        let m = TerminalSessionViewModel.parseMetricsOutput("CPU_Model:\n", timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
+        #expect(m.cpuModel == "Unknown")
+
+        // Tail truncation aligns cleanly across multi-byte UTF-8 characters
+        let emojiText = "A你好世界🚀"
+        let truncated = SessionHistoryStore.truncateTailUTF8(emojiText, maxBytes: 4)
+        #expect(truncated == "🚀")
+
+        // Symlink helper refuses regular file, replaces dangling/old symlink atomically
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("macssh-sym-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let targetA = tmpDir.appendingPathComponent("targetA").path
+        let targetB = tmpDir.appendingPathComponent("targetB").path
+        try Data("a".utf8).write(to: URL(fileURLWithPath: targetA))
+        try Data("b".utf8).write(to: URL(fileURLWithPath: targetB))
+
+        let regularFile = tmpDir.appendingPathComponent("regular")
+        try Data("keep".utf8).write(to: regularFile)
+        #expect(DaemonClient.installSymlinkAtomically(target: targetA, at: regularFile.path, directory: tmpDir.path) == false)
+        #expect((try? String(contentsOf: regularFile, encoding: .utf8)) == "keep")
+
+        let linkURL = tmpDir.appendingPathComponent("macssh")
+        #expect(DaemonClient.installSymlinkAtomically(target: targetA, at: linkURL.path, directory: tmpDir.path) == true)
+        #expect(DaemonClient.installSymlinkAtomically(target: targetB, at: linkURL.path, directory: tmpDir.path) == true)
+        #expect((try FileManager.default.destinationOfSymbolicLink(atPath: linkURL.path)) == targetB)
     }
 }

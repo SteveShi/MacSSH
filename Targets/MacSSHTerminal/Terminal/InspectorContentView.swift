@@ -93,7 +93,6 @@ struct InspectorContentView: View {
                         connection: tab.connection,
                         metrics: tab.terminalModel.metrics,
                         status: tab.terminalModel.status,
-                        lastErrorMessage: tab.terminalModel.lastErrorMessage,
                         onRefresh: {
                             tab.terminalModel.forceRefreshMetrics()
                         }

@@ -1,3 +1,29 @@
+## [2.4.12] - 2026-12-07
+
+### Security
+- **SSH & Keychain Hardening (`SSH2Kit 1.3.34`)**: Enforced constant-time host verification and stricter `KnownHostsStore` / `KeychainStore` error propagation and secret handling; hardened local daemon IPC framing, socket permissions, and command/SFTP path validation across `MacSSHDaemon` and `MacSSHCLI`.
+
+### Fixed
+- **Daemon, Bridge & Terminal Stability (`MactermKit 1.0.40`)**: Fixed non-blocking byte-queue backpressure, ring-buffer edge cases, Ghostty runtime callback/IME edge handling, OSC 7501 patch checks, SFTP directory listing/transfer edge cases, CloudKit sync merge handling, and status-bar/sidebar UI responsiveness.
+- **Localization & Release Hygiene**: Completed missing `Localizable.xcstrings` translations, added `zh-Hans` alert localization in `MactermKit`, removed unreferenced third-party caches/legacy scripts, and aligned CI release workflows and invariant checks.
+
+### Changed
+- Bumped dependencies to `SSH2Kit` `1.3.34` and `MactermKit` `1.0.40`.
+
+---
+
+### Chinese
+### 安全
+- **SSH 与钥匙串加固（`SSH2Kit 1.3.34`）**：强化 `KnownHostsStore` 与 `KeychainStore` 凭据处理、错误传递及主机密钥校验；完善 `MacSSHDaemon`、`MacSSHCLI` 本地守护进程通信校验、套接字权限控制与 SFTP 路径安全边界。
+
+### 修复
+- **守护进程、终端渲染与同步稳定性（`MactermKit 1.0.40`）**：修复非阻塞输出队列背压与环形缓冲区边界问题、Ghostty 运行时回调与输入法边缘逻辑、OSC 7501 补丁校验、SFTP 传输与目录解析问题、CloudKit 同步合并缺陷及界面状态栏响应异常。
+- **本地化与工程清理**：补全 `Localizable.xcstrings` 缺失译文并在 `MactermKit` 增加 `zh-Hans` 提示语；清理废弃脚本与冗余缓存，完善 CI 发布与测试校验链路。
+
+### 变更
+- 升级依赖 `SSH2Kit` 至 `1.3.34`，`MactermKit` 至 `1.0.40`。
+
+---
 ## [2.4.11] - 2026-12-07
 
 ### Fixed

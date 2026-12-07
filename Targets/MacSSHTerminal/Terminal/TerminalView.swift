@@ -19,7 +19,6 @@ struct TerminalView: View {
         VStack(spacing: 0) {
             if Self.shouldShowUnconnectedPrompt(
                 status: model.status,
-                lastErrorMessage: model.lastErrorMessage,
                 isTerminalActive: tab.isTerminalActive,
                 isProcessExited: tab.isProcessExited,
                 isHostKeyVerified: model.hostKeyVerifiedToken != nil
@@ -104,6 +103,8 @@ struct TerminalView: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) {
                 model.cancelHostKeyPrompt()
+                tab.cachedSurface?.onEvent = nil
+                tab.cachedSurface?.tearDown()
                 tab.cachedSurface = nil
                 tab.isProcessExited = true
             }
@@ -116,7 +117,6 @@ struct TerminalView: View {
 
     static func shouldShowUnconnectedPrompt(
         status: TerminalSessionViewModel.Status,
-        lastErrorMessage: String,
         isTerminalActive: Bool,
         isProcessExited: Bool,
         isHostKeyVerified: Bool
@@ -228,6 +228,8 @@ struct TerminalView: View {
             appModel.selectedTabID = tab.id
         }
         if forceReconnect {
+            tab.cachedSurface?.onEvent = nil
+            tab.cachedSurface?.tearDown()
             tab.cachedSurface = nil
             tab.closeSplit()
             model.reconnect()
@@ -311,7 +313,7 @@ struct TerminalView: View {
         Binding(
             get: { model.hostKeyPrompt != nil },
             set: { newValue in
-                if !newValue {
+                if !newValue, model.hostKeyPrompt != nil {
                     model.cancelHostKeyPrompt()
                 }
             }

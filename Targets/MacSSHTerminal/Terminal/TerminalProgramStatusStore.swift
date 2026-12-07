@@ -175,22 +175,27 @@ public final class TerminalProgramStatusStore {
         }
     }
 
-    /// Effective progress percentage (0...100).
-    public var effectiveProgress: Int? {
-        if let report = primaryReport, (0...100).contains(Int(report.progress)) {
-            return Int(report.progress)
-        }
-        if let osc9 = osc9Progress, osc9.state != .remove, (0...100).contains(Int(osc9.progress)) {
-            return Int(osc9.progress)
-        }
-        return nil
+    /// Whether OSC 9;4 is reporting indeterminate (busy/pulsing) progress for the current work item.
+    public var isIndeterminateProgress: Bool {
+        guard primaryReport == nil || primaryReport?.state == .working else { return false }
+        return osc9Progress?.state == .indeterminate
     }
 
-    /// Concise label from title or app.
-    public var badgeTitle: String? {
-        guard let report = primaryReport else { return nil }
-        if !report.title.isEmpty { return report.title }
-        if !report.app.isEmpty { return report.app }
+    /// Effective progress percentage (0...100).
+    public var effectiveProgress: Int? {
+        if let report = primaryReport {
+            guard report.state == .working else { return nil }
+            if (0...100).contains(Int(report.progress)) {
+                return Int(report.progress)
+            }
+        }
+        guard primaryReport == nil || primaryReport?.state == .working else { return nil }
+        if let osc9 = osc9Progress,
+           osc9.state != .remove,
+           osc9.state != .indeterminate,
+           (0...100).contains(Int(osc9.progress)) {
+            return Int(osc9.progress)
+        }
         return nil
     }
 
@@ -219,7 +224,7 @@ public final class TerminalProgramStatusStore {
 
     /// Whether there is any visible link or status content for the status bar.
     public var hasVisibleStatusBarContent: Bool {
-        (hoveredLink?.isEmpty == false) || statusSummaryText != nil
+        (hoveredLink?.isEmpty == false) || statusSummaryText != nil || isIndeterminateProgress
     }
 
     /// Tooltip description for .help(...).
@@ -303,6 +308,9 @@ public struct ProgramStatusBadgeView: View {
                 Text("\(progress)%")
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.cyan)
+            } else if store.isIndeterminateProgress {
+                ProgressView()
+                    .controlSize(.mini)
             }
         }
         .help(store.tooltipText ?? "")
@@ -350,7 +358,7 @@ public struct ProgramStatusBarItemView: View {
                     default:
                         EmptyView()
                     }
-                } else if store.effectiveProgress != nil {
+                } else if store.effectiveProgress != nil || store.isIndeterminateProgress {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 10))
                         .foregroundStyle(.cyan)

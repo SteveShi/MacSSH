@@ -40,6 +40,20 @@ struct MacSSHApp: App {
                             model.saveLocalSessionsHistory(settings: settings)
                         }
                     }
+                    GhosttyRuntime.shared.openURLHandler = { url, _ in
+                        MainActor.assumeIsolated {
+                            let alert = NSAlert()
+                            alert.messageText = String(localized: "Open External Link?")
+                            alert.informativeText = url.absoluteString
+                            let openButton = alert.addButton(withTitle: String(localized: "Open"))
+                            let cancelButton = alert.addButton(withTitle: String(localized: "Cancel"))
+                            openButton.keyEquivalent = ""
+                            cancelButton.keyEquivalent = "\r"
+                            if alert.runModal() == .alertFirstButtonReturn {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
                     NotificationService.shared.requestAuthorizationIfNeeded()
                 }
                 .onOpenURL { url in
@@ -62,6 +76,8 @@ struct MacSSHApp: App {
             height: WindowFrameStore.initialDefaultSize.height
         )
         .commands {
+            CommandGroup(replacing: .newItem) {}
+
             CommandGroup(after: .appInfo) {
                 Button(String(localized: "Check for Updates...")) {
                     updater.checkForUpdates()
@@ -161,6 +177,9 @@ struct MacSSHApp: App {
 
         Settings {
             SettingsView(settings: settings, model: model)
+                .overlay(alignment: .bottom) {
+                    ToastOverlayView()
+                }
         }
     }
 }

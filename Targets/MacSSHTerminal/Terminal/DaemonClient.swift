@@ -21,8 +21,7 @@ public final class DaemonClient {
 
     private nonisolated let ioQueue = DispatchQueue(
         label: "com.steveshi.macssh.daemon-client",
-        qos: .utility,
-        attributes: .concurrent
+        qos: .utility
     )
 
     private init() {}
@@ -102,18 +101,18 @@ public final class DaemonClient {
             return nil
         }
         var args: [String] = [
-            shellQuoted(cliPath),
+            ShellQuoting.quote(cliPath),
             "bridge",
-            "--session", shellQuoted(sessionKey),
-            "--name", shellQuoted(title)
+            "--session", ShellQuoting.quote(sessionKey),
+            "--name", ShellQuoting.quote(title)
         ]
         if let cwd = workingDirectory, !cwd.isEmpty {
             args.append("--cwd")
-            args.append(shellQuoted(cwd))
+            args.append(ShellQuoting.quote(cwd))
         }
         if let shell, !shell.isEmpty {
             args.append("--shell")
-            args.append(shellQuoted(shell))
+            args.append(ShellQuoting.quote(shell))
         }
         return args.joined(separator: " ")
     }
@@ -160,17 +159,13 @@ public final class DaemonClient {
         let fallbackDir = (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin")
         let fallbackPath = (fallbackDir as NSString).appendingPathComponent("macssh")
 
-        do {
-            try FileManager.default.createDirectory(atPath: fallbackDir, withIntermediateDirectories: true)
-            _ = Darwin.unlink(fallbackPath)
-            try FileManager.default.createSymbolicLink(atPath: fallbackPath, withDestinationPath: cliPath)
+        if Self.installSymlinkAtomically(target: cliPath, at: fallbackPath, directory: fallbackDir) {
             return .success(fallbackPath)
-        } catch {
-            return .failure(CLISymlinkError.symlinkCreationFailed(error.localizedDescription))
         }
+        return .failure(CLISymlinkError.symlinkCreationFailed("Failed to create symlink at \(fallbackPath) (refused to overwrite non-symlink or lacked permission)."))
     }
 
-    nonisolated private func tryInstallSymlink(target: String, at linkPath: String, directory: String) -> Bool {
+    nonisolated static func installSymlinkAtomically(target: String, at linkPath: String, directory: String) -> Bool {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory) {
             do {
@@ -179,21 +174,30 @@ public final class DaemonClient {
                 return false
             }
         }
-        // Remove existing file or symlink if present (including broken symlinks)
-        if fm.fileExists(atPath: linkPath) || (try? fm.attributesOfItem(atPath: linkPath)) != nil {
-            if Darwin.unlink(linkPath) != 0 && errno != ENOENT {
+        var st = stat()
+        if Darwin.lstat(linkPath, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFLNK else {
                 return false
             }
+        } else if errno != ENOENT {
+            return false
         }
+        let tempName = ".macssh.symlink.\(UUID().uuidString)"
+        let tempPath = (directory as NSString).appendingPathComponent(tempName)
+        _ = Darwin.unlink(tempPath)
         do {
-            try fm.createSymbolicLink(atPath: linkPath, withDestinationPath: target)
-            return true
+            try fm.createSymbolicLink(atPath: tempPath, withDestinationPath: target)
         } catch {
             return false
         }
+        if Darwin.rename(tempPath, linkPath) != 0 {
+            _ = Darwin.unlink(tempPath)
+            return false
+        }
+        return true
     }
 
-    nonisolated private static func shellQuoted(_ string: String) -> String {
-        "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    nonisolated private func tryInstallSymlink(target: String, at linkPath: String, directory: String) -> Bool {
+        Self.installSymlinkAtomically(target: target, at: linkPath, directory: directory)
     }
 }

@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/MactermKit.git",
       "state" : {
-        "revision" : "033b3ea9e69e20199ca52e654cbd09e15e4d2761",
-        "version" : "1.0.39"
+        "revision" : "e976e062ca6f3c1e5a8ff2f90036b34d9d0b1808",
+        "version" : "1.0.40"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/SSH2Kit.git",
       "state" : {
-        "revision" : "fc70dcff16af5da960b22463c474fa0bd7626081",
-        "version" : "1.3.33"
+        "revision" : "09e0ce26a1c031a64223a626cff526a11e958825",
+        "version" : "1.3.34"
       }
     }
   ],

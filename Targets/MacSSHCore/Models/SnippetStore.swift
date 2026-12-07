@@ -10,8 +10,8 @@ public enum SnippetStore {
         return dir.appendingPathComponent("snippets.json")
     }
 
-    public static func load() -> [Snippet] {
-        let url = fileURL
+    public static func load(from customURL: URL? = nil) -> [Snippet] {
+        let url = customURL ?? fileURL
         guard FileManager.default.fileExists(atPath: url.path) else {
             return defaultSnippets()
         }
@@ -24,17 +24,22 @@ public enum SnippetStore {
             return try decoder.decode([Snippet].self, from: data)
         } catch {
             snippetLog.error("Failed to decode snippets: \(error.localizedDescription, privacy: .public)")
+            let timestamp = Int64(Date().timeIntervalSince1970)
+            let backupURL = url.deletingLastPathComponent()
+                .appendingPathComponent("snippets.corrupt.\(timestamp).json")
+            try? ConnectionsStore.writeSecureAtomically(data, to: backupURL, directoryPermissions: 0o700)
             return defaultSnippets()
         }
     }
 
-    public static func save(_ snippets: [Snippet]) {
+    public static func save(_ snippets: [Snippet], to customURL: URL? = nil) {
+        let url = customURL ?? fileURL
         let encoder = JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
         encoder.dateEncodingStrategy = .iso8601
         do {
             let data = try encoder.encode(snippets)
-            try ConnectionsStore.writeSecureAtomically(data, to: fileURL, directoryPermissions: 0o700)
+            try ConnectionsStore.writeSecureAtomically(data, to: url, directoryPermissions: 0o700)
         } catch {
             snippetLog.error("Failed to save snippets: \(error.localizedDescription, privacy: .public)")
         }

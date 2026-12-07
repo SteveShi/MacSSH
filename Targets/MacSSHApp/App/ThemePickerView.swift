@@ -5,7 +5,6 @@ struct ThemePickerView: View {
     @Binding var selectedThemeName: String
     var isDarkTarget: Bool? = nil
     var showAppliedToast: Bool = true
-    var onSelected: ((String) -> Void)? = nil
 
     @State private var searchQuery: String = ""
     @State private var filterMode: FilterMode = .all
@@ -131,7 +130,6 @@ struct ThemePickerView: View {
 
         Button {
             selectedThemeName = theme.name
-            onSelected?(theme.name)
             if showAppliedToast {
                 ToastManager.shared.show(String(localized: "Theme applied"), message: theme.name, preset: .done, duration: 2.0)
             }
@@ -208,8 +206,10 @@ struct ThemePickerView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let imported = try themeManager.importTheme(from: url)
+                if (filterMode == .dark && !imported.isDark) || (filterMode == .light && imported.isDark) {
+                    filterMode = .all
+                }
                 selectedThemeName = imported.name
-                onSelected?(imported.name)
                 ToastManager.shared.show(String(localized: "Theme imported"), message: imported.name, preset: .done, duration: 2.5)
             } catch {
                 ToastManager.shared.show(String(localized: "Import failed"), message: error.localizedDescription, preset: .error, duration: 3.0)

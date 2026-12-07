@@ -49,23 +49,6 @@ public final class ToastManager {
         show(item)
     }
 
-    public func show(
-        _ title: String,
-        message: String? = nil,
-        type: ToastPreset,
-        duration: TimeInterval = 2.5
-    ) {
-        show(title, message: message, preset: type, duration: duration)
-    }
-
-    public func showDone(_ title: String, message: String? = nil, duration: TimeInterval = 2.5) {
-        show(title, message: message, preset: .done, duration: duration)
-    }
-
-    public func showError(_ title: String, message: String? = nil, duration: TimeInterval = 3.0) {
-        show(title, message: message, preset: .error, duration: duration)
-    }
-
     public func show(_ toast: ToastItem) {
         dismissTask?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {

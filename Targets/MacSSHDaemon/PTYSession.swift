@@ -80,7 +80,6 @@ final class PTYSession: @unchecked Sendable {
     let shortID: UInt64
     let sessionKey: String
     var title: String
-    let shellPath: String
     let shellBasename: String
     let childPID: pid_t
     private let masterFDBox: ManagedFD
@@ -100,12 +99,19 @@ final class PTYSession: @unchecked Sendable {
 
     var onOutput: ((String, Data) -> Void)?
     var onExit: ((String, Int32) -> Void)?
+    var onInputDrained: ((String) -> Void)?
+
+    private static let inputHighWaterMark = 512 * 1024
+    private static let inputLowWaterMark = 128 * 1024
+
+    var isInputBackpressured: Bool {
+        pendingInput.byteCount >= Self.inputHighWaterMark
+    }
 
     private let queue: DispatchQueue
     private var readSource: DispatchSourceRead?
     private var writeSource: DispatchSourceWrite?
     private var processSource: DispatchSourceProcess?
-    private var metadataTimer: DispatchSourceTimer?
     private var killGraceTimer: DispatchSourceTimer?
     private var exitPollTimer: DispatchSourceTimer?
 
@@ -152,7 +158,6 @@ final class PTYSession: @unchecked Sendable {
         self.rows = clampedRows
 
         let resolvedShell = Self.resolveLoginShell(preferred: shell, environment: environment)
-        self.shellPath = resolvedShell
         self.shellBasename = URL(fileURLWithPath: resolvedShell).lastPathComponent.lowercased()
 
         let resolvedWorkDir = Self.resolveWorkingDirectory(workingDirectory)
@@ -354,19 +359,6 @@ final class PTYSession: @unchecked Sendable {
         self.processSource = pSource
         pSource.resume()
 
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(750))
-        timer.setEventHandler { [weak self] in
-            guard let self, !self.isClosed else { return }
-            self.refreshProcessMetadata(force: true)
-            if self.pollChildExitNonBlocking() {
-                self.drainRemainingOutput(maxBytes: 512 * 1024)
-                self.finishExitIfNeeded()
-            }
-        }
-        self.metadataTimer = timer
-        timer.resume()
-
         refreshProcessMetadata(force: true)
     }
 
@@ -430,12 +422,10 @@ final class PTYSession: @unchecked Sendable {
     func terminate() {
         guard !isClosed else { return }
 
+        let foregroundPgrp: pid_t = masterFD >= 0 ? tcgetpgrp(masterFD) : -1
         if !hasReapedChild && childPID > 0 {
-            if masterFD >= 0 {
-                let pgrp = tcgetpgrp(masterFD)
-                if pgrp > 0 {
-                    _ = Darwin.kill(-pgrp, SIGHUP)
-                }
+            if foregroundPgrp > 0 {
+                _ = Darwin.kill(-foregroundPgrp, SIGHUP)
             }
             _ = Darwin.kill(-childPID, SIGHUP)
             _ = Darwin.kill(childPID, SIGHUP)
@@ -454,6 +444,9 @@ final class PTYSession: @unchecked Sendable {
             self.killGraceTimer?.cancel()
             self.killGraceTimer = nil
             if !self.hasReapedChild && self.childPID > 0 {
+                if foregroundPgrp > 0 {
+                    _ = Darwin.kill(-foregroundPgrp, SIGKILL)
+                }
                 _ = Darwin.kill(-self.childPID, SIGKILL)
                 _ = Darwin.kill(self.childPID, SIGKILL)
                 _ = self.pollChildExitNonBlocking()
@@ -505,9 +498,9 @@ final class PTYSession: @unchecked Sendable {
     private func handleReadable() {
         guard !isClosed, masterFD >= 0 else { return }
         let drainedEOF = drainRemainingOutput(maxBytes: 64 * 1024)
-        refreshProcessMetadata(force: false)
 
         if drainedEOF {
+            suspendReading()
             if pollChildExitNonBlocking() {
                 finishExitIfNeeded()
             } else {
@@ -602,17 +595,21 @@ final class PTYSession: @unchecked Sendable {
         switch pendingInput.flush(to: fd) {
         case .drained:
             disarmWriteSource()
+            onInputDrained?(sessionKey)
         case .wouldBlock, .budgetReached:
-            break
+            if pendingInput.byteCount <= Self.inputLowWaterMark {
+                onInputDrained?(sessionKey)
+            }
         case .error:
             pendingInput.removeAll()
             disarmWriteSource()
+            onInputDrained?(sessionKey)
         }
     }
 
     private func handleProcessExitEvent() {
         guard !isClosed else { return }
-        _ = drainRemainingOutput(maxBytes: 512 * 1024)
+        _ = drainRemainingOutput(maxBytes: DaemonProtocol.maxReplayByteCount)
         if pollChildExitNonBlocking() {
             finishExitIfNeeded()
         } else {
@@ -628,7 +625,7 @@ final class PTYSession: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.exitPollAttempts += 1
-            _ = self.drainRemainingOutput(maxBytes: 512 * 1024)
+            _ = self.drainRemainingOutput(maxBytes: DaemonProtocol.maxReplayByteCount)
             if self.pollChildExitNonBlocking() || self.exitPollAttempts >= 25 {
                 self.exitPollTimer?.cancel()
                 self.exitPollTimer = nil
@@ -690,9 +687,6 @@ final class PTYSession: @unchecked Sendable {
 
         processSource?.cancel()
         processSource = nil
-
-        metadataTimer?.cancel()
-        metadataTimer = nil
 
         killGraceTimer?.cancel()
         killGraceTimer = nil
@@ -772,24 +766,32 @@ final class PTYSession: @unchecked Sendable {
         return base == shellBasename || knownShellNames.contains(base)
     }
 
-    private static func resolveLoginShell(preferred: String?, environment: [String: String]?) -> String {
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
         let fm = FileManager.default
-        if let preferred, !preferred.isEmpty, fm.isExecutableFile(atPath: preferred) {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        return fm.isExecutableFile(atPath: path)
+    }
+
+    private static func resolveLoginShell(preferred: String?, environment: [String: String]?) -> String {
+        if let preferred, !preferred.isEmpty, isExecutableRegularFile(atPath: preferred) {
             return preferred
         }
-        if let envShell = environment?["SHELL"], !envShell.isEmpty, fm.isExecutableFile(atPath: envShell) {
+        if let envShell = environment?["SHELL"], !envShell.isEmpty, isExecutableRegularFile(atPath: envShell) {
             return envShell
         }
-        if let procShell = ProcessInfo.processInfo.environment["SHELL"], !procShell.isEmpty, fm.isExecutableFile(atPath: procShell) {
+        if let procShell = ProcessInfo.processInfo.environment["SHELL"], !procShell.isEmpty, isExecutableRegularFile(atPath: procShell) {
             return procShell
         }
         if let pw = getpwuid(getuid()), let shellPtr = pw.pointee.pw_shell {
             let pwShell = String(cString: shellPtr)
-            if !pwShell.isEmpty, fm.isExecutableFile(atPath: pwShell) {
+            if !pwShell.isEmpty, isExecutableRegularFile(atPath: pwShell) {
                 return pwShell
             }
         }
-        if fm.isExecutableFile(atPath: "/bin/zsh") {
+        if isExecutableRegularFile(atPath: "/bin/zsh") {
             return "/bin/zsh"
         }
         return "/bin/sh"
@@ -885,7 +887,6 @@ final class PTYSession: @unchecked Sendable {
         if command.count == 1 {
             let single = command[0].trimmingCharacters(in: .whitespacesAndNewlines)
             if !single.isEmpty,
-               !single.contains(" "),
                let resolved = resolveExecutableInPath(single, pathEnv: pathEnv) {
                 return (resolved, [resolved])
             }
@@ -900,15 +901,15 @@ final class PTYSession: @unchecked Sendable {
     }
 
     private static func resolveExecutableInPath(_ name: String, pathEnv: String?) -> String? {
-        let fm = FileManager.default
         if name.contains("/") {
             let expanded = (name as NSString).expandingTildeInPath
-            return fm.isExecutableFile(atPath: expanded) ? expanded : nil
+            return isExecutableRegularFile(atPath: expanded) ? expanded : nil
         }
+        guard !name.contains(" ") else { return nil }
         let searchPath = pathEnv ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         for dir in searchPath.split(separator: ":") {
             let candidate = String(dir) + "/" + name
-            if fm.isExecutableFile(atPath: candidate) {
+            if isExecutableRegularFile(atPath: candidate) {
                 return candidate
             }
         }

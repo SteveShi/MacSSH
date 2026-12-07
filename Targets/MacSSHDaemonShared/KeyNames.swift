@@ -19,7 +19,15 @@ public enum KeyNames {
         }
         guard escapes > 0 else { return nil }
         let key = String(rest)
-        return [UInt8](repeating: 0x1B, count: escapes) + (plainBytes(for: key) ?? Array(key.utf8))
+        let prefix = [UInt8](repeating: 0x1B, count: escapes)
+        if let resolved = plainBytes(for: key) {
+            return prefix + resolved
+        }
+        let utf8Bytes = Array(key.utf8)
+        guard key.count == 1, utf8Bytes.count == 1, utf8Bytes[0] >= 0x20, utf8Bytes[0] < 0x7F else {
+            return nil
+        }
+        return prefix + utf8Bytes
     }
 
     private static func plainBytes(for name: String) -> [UInt8]? {

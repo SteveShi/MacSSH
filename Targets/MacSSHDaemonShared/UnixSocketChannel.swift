@@ -127,7 +127,6 @@ public final class ProcessReaper: @unchecked Sendable {
 public enum DaemonWireError: Error, LocalizedError, Sendable {
     case socketCreationFailed(Int32)
     case connectionFailed(String)
-    case unauthorizedPeer
     case frameTooLarge(Int)
     case invalidFrame
     case unexpectedEOF
@@ -140,8 +139,6 @@ public enum DaemonWireError: Error, LocalizedError, Sendable {
             return "Socket creation failed: \(String(cString: strerror(code)))"
         case .connectionFailed(let reason):
             return "Failed to connect to macsshd: \(reason)"
-        case .unauthorizedPeer:
-            return "Unauthorized peer credentials on Unix domain socket."
         case .frameTooLarge(let size):
             return "IPC frame size (\(size) bytes) exceeds limit."
         case .invalidFrame:
@@ -153,6 +150,73 @@ public enum DaemonWireError: Error, LocalizedError, Sendable {
         case .daemonError(_, let message):
             return message
         }
+    }
+}
+
+/// Shared incremental frame decoder for streaming Unix socket readers.
+public struct FrameReadBuffer: Sendable {
+    public enum NextFrameResult: Sendable {
+        case frame(kind: DaemonFrameKind, payload: Data)
+        case incomplete
+        case invalid
+    }
+
+    private var buffer = Data()
+    private var offset = 0
+    private let shrinkThreshold: Int
+
+    public init(shrinkThreshold: Int = 128 * 1024) {
+        self.shrinkThreshold = shrinkThreshold
+    }
+
+    public mutating func append(_ bytes: [UInt8], count: Int) {
+        guard count > 0 else { return }
+        buffer.append(bytes, count: count)
+    }
+
+    public mutating func nextFrame() -> NextFrameResult {
+        guard (buffer.count - offset) >= 5 else {
+            return .incomplete
+        }
+        let length: UInt32 = buffer.withUnsafeBytes { raw in
+            raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian
+        }
+        let totalLength = Int(length)
+        guard totalLength >= 1, totalLength <= DaemonProtocol.maxFrameByteCount else {
+            return .invalid
+        }
+        let frameTotalBytes = 4 + totalLength
+        guard (buffer.count - offset) >= frameTotalBytes else {
+            return .incomplete
+        }
+        guard let kind = DaemonFrameKind(rawValue: buffer[offset + 4]) else {
+            return .invalid
+        }
+        let payloadLength = totalLength - 1
+        let payloadStart = offset + 5
+        let frameEnd = offset + frameTotalBytes
+        let payload = payloadLength > 0 ? buffer.subdata(in: payloadStart..<frameEnd) : Data()
+        offset = frameEnd
+        return .frame(kind: kind, payload: payload)
+    }
+
+    public mutating func compact() {
+        if offset >= buffer.count {
+            if buffer.count > shrinkThreshold {
+                buffer = Data()
+            } else {
+                buffer.removeAll(keepingCapacity: true)
+            }
+            offset = 0
+        } else if offset >= 65536 {
+            buffer.removeSubrange(0..<offset)
+            offset = 0
+        }
+    }
+
+    public mutating func removeAll() {
+        buffer.removeAll(keepingCapacity: false)
+        offset = 0
     }
 }
 
@@ -312,19 +376,9 @@ public enum UnixSocketWire {
         try writeRequest(fd: fd, envelope, timeoutMs: timeoutMs)
     }
 
-    public static func writeControlResponse(fd: Int32, _ response: DaemonControlResponse, timeoutMs: Int32? = nil) throws {
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(response)
-        try writeFrame(fd: fd, kind: .controlResponse, payload: data, timeoutMs: timeoutMs)
-    }
-
     public static func decodeRequest(_ data: Data) throws -> DaemonRequest {
         let decoder = JSONDecoder()
         return try decoder.decode(DaemonRequest.self, from: data)
-    }
-
-    public static func decodeControlRequest(_ data: Data) throws -> DaemonControlRequest {
-        try decodeRequest(data).control
     }
 
     public static func decodeControlResponse(_ data: Data) throws -> DaemonControlResponse {
@@ -383,6 +437,9 @@ public enum UnixSocketWire {
         }
         var offset = 0
         while offset < count {
+            if let deadlineNs {
+                try waitPoll(fd: fd, events: Int16(POLLOUT), deadlineNs: deadlineNs)
+            }
             let n = Darwin.write(fd, base.advanced(by: offset), count - offset)
             if n > 0 {
                 offset += n
@@ -391,19 +448,12 @@ public enum UnixSocketWire {
             if n < 0 {
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
-                    let waitMs: Int32
                     if let deadlineNs {
-                        let now = DispatchTime.now().uptimeNanoseconds
-                        if now >= deadlineNs {
-                            throw DaemonWireError.ioError(ETIMEDOUT)
-                        }
-                        let remainingNs = deadlineNs - now
-                        waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
+                        try waitPoll(fd: fd, events: Int16(POLLOUT), deadlineNs: deadlineNs)
                     } else {
-                        waitMs = 100
+                        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        _ = Darwin.poll(&pfd, 1, 100)
                     }
-                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                    _ = Darwin.poll(&pfd, 1, waitMs)
                     continue
                 }
                 throw DaemonWireError.ioError(errno)
@@ -421,6 +471,9 @@ public enum UnixSocketWire {
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset < count {
+                if let deadlineNs {
+                    try waitPoll(fd: fd, events: Int16(POLLIN), deadlineNs: deadlineNs)
+                }
                 let n = Darwin.read(fd, base.advanced(by: offset), count - offset)
                 if n > 0 {
                     offset += n
@@ -431,25 +484,40 @@ public enum UnixSocketWire {
                 }
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
-                    let waitMs: Int32
                     if let deadlineNs {
-                        let now = DispatchTime.now().uptimeNanoseconds
-                        if now >= deadlineNs {
-                            throw DaemonWireError.ioError(ETIMEDOUT)
-                        }
-                        let remainingNs = deadlineNs - now
-                        waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
+                        try waitPoll(fd: fd, events: Int16(POLLIN), deadlineNs: deadlineNs)
                     } else {
-                        waitMs = 100
+                        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                        _ = Darwin.poll(&pfd, 1, 100)
                     }
-                    var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                    _ = Darwin.poll(&pfd, 1, waitMs)
                     continue
                 }
                 throw DaemonWireError.ioError(errno)
             }
         }
         return data
+    }
+
+    private static func waitPoll(fd: Int32, events: Int16, deadlineNs: UInt64) throws {
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if now >= deadlineNs {
+                throw DaemonWireError.ioError(ETIMEDOUT)
+            }
+            let remainingNs = deadlineNs - now
+            let waitMs = max(1, min(100, Int32(remainingNs / 1_000_000)))
+            var pfd = pollfd(fd: fd, events: events, revents: 0)
+            let rc = Darwin.poll(&pfd, 1, waitMs)
+            if rc > 0 {
+                if (pfd.revents & Int16(POLLNVAL)) != 0 {
+                    throw DaemonWireError.ioError(EBADF)
+                }
+                return
+            }
+            if rc < 0 && errno != EINTR {
+                throw DaemonWireError.ioError(errno)
+            }
+        }
     }
 
     /// Verifies that the peer on a connected `AF_UNIX` socket has the same effective UID as the current process.
@@ -465,7 +533,7 @@ public enum UnixSocketWire {
     /// Connects to `DaemonPaths.socketPath`. If `autostart` is true and the daemon is not running,
     /// spawns `macsshd` in a new session (`POSIX_SPAWN_SETSID`) and retries connection.
     public static func connectToDaemon(autostart: Bool = true) throws -> Int32 {
-        if let fd = tryConnectOnce() {
+        if let fd = try tryConnectOnce() {
             return fd
         }
         guard autostart else {
@@ -475,7 +543,7 @@ public enum UnixSocketWire {
         // Wait up to 3 seconds (30 x 100ms) for the daemon socket to come online
         for _ in 0..<30 {
             usleep(100_000)
-            if let fd = tryConnectOnce() {
+            if let fd = try tryConnectOnce() {
                 return fd
             }
         }
@@ -502,7 +570,7 @@ public enum UnixSocketWire {
         return response
     }
 
-    private static func tryConnectOnce() -> Int32? {
+    private static func tryConnectOnce() throws -> Int32? {
         let path = DaemonPaths.socketPath
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
@@ -516,7 +584,10 @@ public enum UnixSocketWire {
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
         guard pathBytes.count <= maxLen else {
             Darwin.close(fd)
-            return nil
+            throw DaemonWireError.daemonError(
+                code: "PATH_TOO_LONG",
+                message: "Socket path exceeds sun_path maximum length (\(maxLen))."
+            )
         }
         withUnsafeMutablePointer(to: &addr.sun_path) { sunPathPtr in
             let rawPtr = UnsafeMutableRawPointer(sunPathPtr).assumingMemoryBound(to: CChar.self)

@@ -248,11 +248,6 @@ final class AppModel {
         persist()
     }
 
-    func removeSelectedConnection() {
-        guard case .connection(let id) = sidebarSelection else { return }
-        removeConnection(id: id)
-    }
-
     @ObservationIgnored private var transientTabs: [SSHConnection.ID: SessionTab] = [:]
 
     @MainActor
@@ -283,6 +278,7 @@ final class AppModel {
             tab = existing
         } else {
             tab = tabForConnection(connection)
+            transientTabs.removeValue(forKey: connection.id)
             tab.isProcessExited = false
             tab.connectedAt = Date()
             if !openTabs.contains(where: { $0.id == tab.id }) {
@@ -490,8 +486,10 @@ final class AppModel {
         let allSessions = await DaemonClient.shared.listSessions(autostart: false)
         var openKeys = Set<String>()
         for tab in localTabs {
-            openKeys.insert(tab.id.uuidString)
-            openKeys.insert(tab.splitSessionKey)
+            openKeys.insert(tab.daemonSessionKey)
+            if let splitKey = tab.splitSessionKey {
+                openKeys.insert(splitKey)
+            }
         }
         self.detachedDaemonSessions = allSessions.filter { !openKeys.contains($0.sessionKey) }
     }
@@ -528,10 +526,10 @@ final class AppModel {
         persistTabs()
         ToastManager.shared.show(String(localized: "Session moved to background"), preset: .info)
 
-        let sessionKey = id.uuidString
+        let sessionKey = tab.daemonSessionKey
         Task { [weak self] in
             await DaemonClient.shared.detachSession(target: sessionKey)
-            if wasSplit && wasSplitDaemon {
+            if wasSplit && wasSplitDaemon, let splitKey {
                 await DaemonClient.shared.detachSession(target: splitKey)
             }
             await self?.refreshDaemonSessions()
@@ -542,11 +540,11 @@ final class AppModel {
     @MainActor
     func reattachDaemonSession(_ summary: DaemonSessionSummary, settings: AppSettings? = nil) {
         let resolvedSettings = settings ?? self.settings
-        let tabID = UUID(uuidString: summary.sessionKey) ?? UUID()
-        if let existing = localTabs.first(where: { $0.id == tabID }) {
+        if let existing = localTabs.first(where: { $0.daemonSessionKey == summary.sessionKey || $0.id.uuidString == summary.sessionKey }) {
             sidebarSelection = .localTab(existing.id)
             return
         }
+        let tabID = UUID(uuidString: summary.sessionKey) ?? UUID()
         let resolvedTitle = summary.attributes["title"] ?? summary.title
         var config = GhosttySurfaceConfiguration()
         config.fontSize = Float(resolvedSettings.fontSize)
@@ -563,6 +561,7 @@ final class AppModel {
         let surface = GhosttySurfaceView(config: config)
         let restoredTab = LocalTerminalTab(
             id: tabID,
+            daemonSessionKey: summary.sessionKey,
             name: resolvedTitle,
             surfaceView: surface,
             isDaemonBacked: bridge != nil,
@@ -592,6 +591,8 @@ final class AppModel {
     func removeLocalTab(_ id: UUID) {
         guard let index = localTabs.firstIndex(where: { $0.id == id }) else { return }
         let removedTab = localTabs[index]
+        let sessionKey = removedTab.daemonSessionKey
+        let splitKey = removedTab.splitSessionKey
         SessionHistoryStore.shared.remove(tabID: id)
         let wasSelected = (selectedLocalTabID == id)
         localTabs.remove(at: index)
@@ -608,11 +609,11 @@ final class AppModel {
             }
         }
         persistTabs()
-        let sessionKey = id.uuidString
-        let splitKey = "\(id.uuidString)-split"
         Task { [weak self] in
             await DaemonClient.shared.closeSession(target: sessionKey)
-            await DaemonClient.shared.closeSession(target: splitKey)
+            if let splitKey {
+                await DaemonClient.shared.closeSession(target: splitKey)
+            }
             await self?.refreshDaemonSessions()
         }
     }
@@ -621,7 +622,7 @@ final class AppModel {
     func closeOtherLocalTabs(_ keepID: UUID) {
         guard localTabs.contains(where: { $0.id == keepID }) else { return }
         let removedTabs = localTabs.filter { $0.id != keepID }
-        let removedIDs = removedTabs.map { $0.id }
+        let removedKeys = removedTabs.map { (sessionKey: $0.daemonSessionKey, splitKey: $0.splitSessionKey) }
         for tab in removedTabs {
             SessionHistoryStore.shared.remove(tabID: tab.id)
             tab.closeSplit(killDaemonSession: false)
@@ -631,9 +632,11 @@ final class AppModel {
         sidebarSelection = .localTab(keepID)
         persistTabs()
         Task { [weak self] in
-            for tabID in removedIDs {
-                await DaemonClient.shared.closeSession(target: tabID.uuidString)
-                await DaemonClient.shared.closeSession(target: "\(tabID.uuidString)-split")
+            for keys in removedKeys {
+                await DaemonClient.shared.closeSession(target: keys.sessionKey)
+                if let splitKey = keys.splitKey {
+                    await DaemonClient.shared.closeSession(target: splitKey)
+                }
             }
             await self?.refreshDaemonSessions()
         }
@@ -643,7 +646,7 @@ final class AppModel {
     func closeLocalTabsBelow(_ id: UUID) {
         guard let index = localTabs.firstIndex(where: { $0.id == id }) else { return }
         let removedTabs = Array(localTabs.suffix(from: index + 1))
-        let removedIDs = removedTabs.map { $0.id }
+        let removedKeys = removedTabs.map { (sessionKey: $0.daemonSessionKey, splitKey: $0.splitSessionKey) }
         for tab in removedTabs {
             SessionHistoryStore.shared.remove(tabID: tab.id)
             tab.closeSplit(killDaemonSession: false)
@@ -655,9 +658,11 @@ final class AppModel {
         }
         persistTabs()
         Task { [weak self] in
-            for tabID in removedIDs {
-                await DaemonClient.shared.closeSession(target: tabID.uuidString)
-                await DaemonClient.shared.closeSession(target: "\(tabID.uuidString)-split")
+            for keys in removedKeys {
+                await DaemonClient.shared.closeSession(target: keys.sessionKey)
+                if let splitKey = keys.splitKey {
+                    await DaemonClient.shared.closeSession(target: splitKey)
+                }
             }
             await self?.refreshDaemonSessions()
         }
@@ -746,8 +751,10 @@ final class AppModel {
     func requestReconnect(connectionID: SSHConnection.ID) {
         // Clear the cached surface so the next makeNSView call starts a fresh PTY.
         if let tab = openTabs.first(where: { $0.connection.id == connectionID }) {
+            tab.cachedSurface?.onEvent = nil
             tab.cachedSurface?.tearDown()
             tab.cachedSurface = nil
+            tab.closeSplit()
             tab.isProcessExited = false
             tab.connectedAt = Date()
         }
@@ -819,7 +826,8 @@ final class AppModel {
         }
     }
 
-    func exportConnections(to url: URL) {
+    @discardableResult
+    func exportConnections(to url: URL) -> Bool {
         ConnectionsStore.export(connections, to: url)
     }
 
@@ -841,39 +849,75 @@ final class AppModel {
         applyImportedConnections(imported, mode: mode)
     }
 
+    static func validatedImportedConnections(_ imported: [SSHConnection]) -> [SSHConnection] {
+        imported.filter { connection in
+            isValidHost(connection.host) &&
+            isValidUsername(connection.username) &&
+            (1...65535).contains(connection.port)
+        }
+    }
+
     private func applyImportedConnections(_ imported: [SSHConnection], mode: ImportMode) {
+        let validImported = Self.validatedImportedConnections(imported)
         switch mode {
         case .merge:
-            connections = mergeConnections(existing: connections, incoming: imported)
+            connections = Self.mergeConnections(existing: connections, incoming: validImported)
         case .replace:
+            let keptIDs = Set(validImported.map(\.id))
+            for oldConnection in connections where !keptIDs.contains(oldConnection.id) {
+                KeychainStore.deletePassword(account: oldConnection.id.uuidString)
+            }
             for tab in openTabs {
                 tab.terminalModel.disconnect()
+                tab.cachedSurface?.onEvent = nil
+                tab.cachedSurface?.tearDown()
                 tab.cachedSurface = nil
                 tab.closeSplit()
             }
             for tab in transientTabs.values {
                 tab.terminalModel.disconnect()
+                tab.cachedSurface?.onEvent = nil
+                tab.cachedSurface?.tearDown()
                 tab.cachedSurface = nil
                 tab.closeSplit()
             }
             openTabs.removeAll()
             transientTabs.removeAll()
             selectedTabID = nil
-            connections = imported
+            connections = validImported
         }
         if let first = connections.first {
             sidebarSelection = .connection(first.id)
+        } else if case .connection = sidebarSelection {
+            sidebarSelection = localTabs.first.map { .localTab($0.id) }
         }
         persist()
     }
 
-    private func mergeConnections(existing: [SSHConnection], incoming: [SSHConnection]) -> [SSHConnection] {
+    static func mergeConnections(existing: [SSHConnection], incoming: [SSHConnection]) -> [SSHConnection] {
         var result = existing
+        var usedIDs = Set(existing.map(\.id))
         for item in incoming {
-            if result.contains(where: { $0.host == item.host && $0.port == item.port && $0.username == item.username }) {
+            let lowerHost = item.host.lowercased()
+            if result.contains(where: { $0.host.lowercased() == lowerHost && $0.port == item.port && $0.username == item.username }) {
                 continue
             }
-            result.append(item)
+            var sanitized = item
+            if usedIDs.contains(sanitized.id) {
+                sanitized = SSHConnection(
+                    id: UUID(),
+                    name: sanitized.name,
+                    host: sanitized.host,
+                    port: sanitized.port,
+                    username: sanitized.username,
+                    keyPath: sanitized.keyPath,
+                    usePublicKey: sanitized.usePublicKey,
+                    history: sanitized.history,
+                    themeName: sanitized.themeName
+                )
+            }
+            usedIDs.insert(sanitized.id)
+            result.append(sanitized)
         }
         return result
     }
@@ -909,6 +953,7 @@ final class AppModel {
         let localTabsData = localTabs.map { tab -> [String: String] in
             return [
                 "id": tab.id.uuidString,
+                "daemonSessionKey": tab.daemonSessionKey,
                 "name": tab.name,
                 "hasCustomUserTitle": tab.hasCustomUserTitle ? "1" : "0"
             ]
@@ -921,18 +966,6 @@ final class AppModel {
     }
 
     // MARK: - Local Terminal Session History
-
-    private static let ansiRegex = try? NSRegularExpression(
-        pattern: #"\x1B\[[0-9;?]*[a-zA-Z]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#,
-        options: []
-    )
-
-    /// Strips ANSI escape sequences (SGR, OSC, CSI) for plain text analysis.
-    static func stripANSI(_ text: String) -> String {
-        guard let regex = ansiRegex else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
-    }
 
     /// Saves the scrollback history for all active local terminal tabs.
     @MainActor
@@ -953,8 +986,8 @@ final class AppModel {
             guard !tab.isDaemonBacked else { continue }
             let limit = min(max(settings.scrollbackHistoryLimit, 100), 50_000)
             if let text = tab.surfaceView.readFullVTText(maxLines: limit) ?? tab.surfaceView.readFullText(maxLines: limit) {
-                let cleaned = Self.sanitizeHistoryText(text)
-                let lines = cleaned.components(separatedBy: "\n").filter { !Self.stripANSI($0).trimmingCharacters(in: .whitespaces).isEmpty }
+                let cleaned = SessionHistoryStore.sanitizeHistoryText(text)
+                let lines = cleaned.components(separatedBy: "\n").filter { !SessionHistoryStore.stripANSI($0).trimmingCharacters(in: .whitespaces).isEmpty }
                 
                 // If the terminal has been cleared (only 1-3 prompt lines or empty), clear persisted history
                 guard lines.count > 3 else {
@@ -969,102 +1002,6 @@ final class AppModel {
                 store.save(tabID: tab.id, text: cleaned, metadata: metadata)
             }
         }
-    }
-
-    /// Strips transient system banners and legacy divider artifacts from history text.
-    static func sanitizeHistoryText(_ rawText: String) -> String {
-        let lines = rawText.components(separatedBy: "\n")
-        var cleaned: [String] = []
-        for line in lines {
-            let plainLine = stripANSI(line).trimmingCharacters(in: .whitespaces)
-            if plainLine.isEmpty {
-                cleaned.append(line)
-                continue
-            }
-            // Strip out synthesized quit/restore dividers (including ANSI color sequences)
-            if (plainLine.contains("Quitted at") || plainLine.contains("Restored at")) &&
-               (plainLine.contains("───") || plainLine.contains("——")) {
-                continue
-            }
-            // Strip out historical login banners to prevent stacking
-            if plainLine.hasPrefix("Last login:") {
-                continue
-            }
-            cleaned.append(line)
-        }
-        while let first = cleaned.first, stripANSI(first).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeFirst()
-        }
-        while let last = cleaned.last, stripANSI(last).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeLast()
-        }
-        return cleaned.joined(separator: "\n")
-    }
-
-    private static func shellQuoted(_ string: String) -> String {
-        "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    /// Generates a restore bootstrap inline command for a local terminal tab if history is present.
-    /// Uses an atomic inline shell pipeline instead of a secondary script to avoid double-spawning
-    /// login shells and loading user shell configuration twice.
-    @MainActor
-    private static func prepareHistoryRestoreCommand(
-        tabID: UUID,
-        historyText: String,
-        quittedAt: Date,
-        lineLimit: Int = 1000,
-        restoredAt: Date = Date()
-    ) -> String? {
-        let cleaned = sanitizeHistoryText(historyText)
-        guard !cleaned.isEmpty else { return nil }
-
-        let rawLines = cleaned.components(separatedBy: "\n")
-        let effectiveLimit = min(max(lineLimit, 100), 5_000)
-        let cappedLines = rawLines.count > effectiveLimit ? Array(rawLines.suffix(effectiveLimit)) : rawLines
-        guard cappedLines.count > 3 else { return nil }
-        let contentToRestore = cappedLines.joined(separator: "\n")
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "MM/dd HH:mm"
-        let quitStr = dateFormatter.string(from: quittedAt)
-        let restoreStr = dateFormatter.string(from: restoredAt)
-
-        let dividerQuit = "\u{1B}[90m─── >_* Quitted at \(quitStr) ───\u{1B}[0m"
-        let dividerRestore = "\u{1B}[90m─── >_* Restored at \(restoreStr) ───\u{1B}[0m"
-
-        let combined = """
-        \(contentToRestore)
-
-        \(dividerQuit)
-
-        \(dividerRestore)
-
-        """
-
-        let tmpTxtURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("macssh_restore_\(tabID.uuidString).txt")
-
-        do {
-            try ConnectionsStore.writeSecureAtomically(
-                Data(combined.utf8),
-                to: tmpTxtURL,
-                directoryPermissions: nil
-            )
-        } catch {
-            NSLog("[MacSSH] Failed to write restore history file: \(error)")
-            return nil
-        }
-
-        let userShell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let escapedTxtPath = shellQuoted(tmpTxtURL.path)
-        let escapedShell = shellQuoted(userShell)
-
-        // Single-quoted script body with positional parameters avoids double-quote expansion hazards.
-        let inlineCommand = "/bin/sh -c 'if [ -f \"$1\" ]; then /bin/cat \"$1\"; /bin/rm -f \"$1\"; fi; exec \"$2\" -l' _ \(escapedTxtPath) \(escapedShell)"
-
-        NSLog("[MacSSH] History restore prepared successfully for tab \(tabID)")
-        return inlineCommand
     }
 
     @MainActor
@@ -1096,7 +1033,8 @@ final class AppModel {
     @MainActor
     func restoreLocalTabs(settings: AppSettings) {
         let defaults = UserDefaults.standard
-        
+        defer { reconcileRestoredSelection(defaults: defaults) }
+
         guard let savedTabs = defaults.array(forKey: TabKeys.localTabs) as? [[String: String]],
               !savedTabs.isEmpty else {
             return
@@ -1113,12 +1051,14 @@ final class AppModel {
                 continue
             }
 
+            let daemonKey = tabDict["daemonSessionKey"] ?? uuid.uuidString
+
             // Only write a temp restore file if the tab will actually run a direct shell
             // (when `keepLocalSessionsAlive` uses macsshd, the bridge command takes over and
             // writing a restore file would leak plaintext scrollback in NSTemporaryDirectory).
             let willUseDaemon = settings.keepLocalSessionsAlive
                 && DaemonClient.bridgeCommand(
-                    sessionKey: uuid.uuidString,
+                    sessionKey: daemonKey,
                     title: name,
                     workingDirectory: NSHomeDirectory()
                 ) != nil
@@ -1127,7 +1067,7 @@ final class AppModel {
             if !willUseDaemon,
                settings.restoreLocalTerminalHistory,
                let (historyText, meta) = SessionHistoryStore.shared.load(tabID: uuid) {
-                restoreCmd = Self.prepareHistoryRestoreCommand(
+                restoreCmd = SessionHistoryStore.prepareHistoryRestoreCommand(
                     tabID: uuid,
                     historyText: historyText,
                     quittedAt: meta.quittedAt,
@@ -1136,7 +1076,7 @@ final class AppModel {
             }
 
             let built = LocalTerminalTab.makeSurfaceConfig(
-                sessionKey: uuid.uuidString,
+                sessionKey: daemonKey,
                 title: name,
                 workingDirectory: NSHomeDirectory(),
                 fallbackCommand: restoreCmd,
@@ -1146,6 +1086,7 @@ final class AppModel {
             let surface = GhosttySurfaceView(config: built.config)
             let restoredTab = LocalTerminalTab(
                 id: uuid,
+                daemonSessionKey: daemonKey,
                 name: name,
                 surfaceView: surface,
                 isDaemonBacked: built.isDaemonBacked,
@@ -1154,17 +1095,33 @@ final class AppModel {
             restoredTab.hasCustomUserTitle = (tabDict["hasCustomUserTitle"] == "1")
             localTabs.append(restoredTab)
         }
-        
-        if let selectedIDString = defaults.string(forKey: TabKeys.selectedLocalTabID),
-           let selectedUUID = UUID(uuidString: selectedIDString),
-           localTabs.contains(where: { $0.id == selectedUUID }) {
-            self.selectedLocalTabID = selectedUUID
-        } else if sidebarSelection == nil, let first = localTabs.first {
-            self.sidebarSelection = .localTab(first.id)
-        }
 
         // Remove scrollback files for tabs that no longer exist (privacy + disk).
         SessionHistoryStore.shared.prune(activeTabIDs: Set(localTabs.map { $0.id }))
+    }
+
+    @MainActor
+    private func reconcileRestoredSelection(defaults: UserDefaults) {
+        if let selectedIDString = defaults.string(forKey: TabKeys.selectedLocalTabID),
+           let selectedUUID = UUID(uuidString: selectedIDString),
+           localTabs.contains(where: { $0.id == selectedUUID }) {
+            if case .connection = sidebarSelection {
+                // Preserve restored remote selection when selectedTabConnection took priority.
+            } else {
+                self.selectedLocalTabID = selectedUUID
+            }
+        } else if case .localTab(let pendingID) = sidebarSelection,
+                  !localTabs.contains(where: { $0.id == pendingID }) {
+            if let first = localTabs.first {
+                self.sidebarSelection = .localTab(first.id)
+            } else if let firstConn = connections.first {
+                self.sidebarSelection = .connection(firstConn.id)
+            } else {
+                self.sidebarSelection = nil
+            }
+        } else if sidebarSelection == nil, let first = localTabs.first {
+            self.sidebarSelection = .localTab(first.id)
+        }
     }
 
     static func isValidHost(_ host: String) -> Bool {
@@ -1183,23 +1140,23 @@ final class AppModel {
         }
     }
 
-    @MainActor
-    func handleURL(_ url: URL) {
-        guard let scheme = url.scheme?.lowercased(), scheme == "macssh" else { return }
+    static func parseConnectURL(_ url: URL) -> (host: String, port: Int, username: String?)? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "macssh" else { return nil }
+        guard url.host == "connect" else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        guard let queryItems = components.queryItems else { return nil }
 
         var host = ""
         var port = 22
         var explicitUsername: String? = nil
 
-        // Parse macssh://connect?host=xxx&port=xxx&user=xxx
-        guard url.host == "connect" else { return }
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return }
-        guard let queryItems = components.queryItems else { return }
-
         for item in queryItems {
             if item.name == "host", let val = item.value {
                 host = val.trimmingCharacters(in: .whitespacesAndNewlines)
-            } else if item.name == "port", let val = item.value, let p = Int(val), (1...65535).contains(p) {
+            } else if item.name == "port" {
+                guard let val = item.value, let p = Int(val), (1...65535).contains(p) else {
+                    return nil
+                }
                 port = p
             } else if item.name == "user", let val = item.value {
                 let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1209,27 +1166,32 @@ final class AppModel {
             }
         }
 
-        // Reject malformed hosts or usernames (including leading `-` OpenSSH option injection).
-        guard Self.isValidHost(host) else { return }
-        if let explicitUsername, !Self.isValidUsername(explicitUsername) { return }
+        guard Self.isValidHost(host) else { return nil }
+        if let explicitUsername, !Self.isValidUsername(explicitUsername) { return nil }
+        return (host, port, explicitUsername)
+    }
 
-        // Find existing connection to reuse saved credentials (like Keychain password).
+    @MainActor
+    func handleURL(_ url: URL) {
+        guard let parsed = Self.parseConnectURL(url) else { return }
+
+        // Even when matching an existing saved host (case-sensitive POSIX username), require
+        // explicit confirmation so an external macssh:// link never triggers silent SSH login.
         if let existingConnection = connections.first(where: {
-            $0.host.lowercased() == host.lowercased() &&
-            $0.port == port &&
-            (explicitUsername == nil || $0.username.lowercased() == explicitUsername!.lowercased())
+            $0.host.lowercased() == parsed.host.lowercased() &&
+            $0.port == parsed.port &&
+            (parsed.username == nil || $0.username == parsed.username!)
         }) {
-            openConnection(existingConnection, autoConnect: true)
+            pendingExternalURLConnection = existingConnection
             return
         }
 
-        let resolvedUser = explicitUsername ?? "root"
+        let resolvedUser = parsed.username ?? "root"
         guard Self.isValidUsername(resolvedUser) else { return }
-        // Require explicit user confirmation before persisting and opening an unknown external URL host.
         pendingExternalURLConnection = SSHConnection(
-            name: "\(resolvedUser)@\(host)",
-            host: host,
-            port: port,
+            name: "\(resolvedUser)@\(parsed.host)",
+            host: parsed.host,
+            port: parsed.port,
             username: resolvedUser
         )
     }
@@ -1238,8 +1200,10 @@ final class AppModel {
     func confirmPendingExternalURLConnection() {
         guard let connection = pendingExternalURLConnection else { return }
         pendingExternalURLConnection = nil
-        connections.append(connection)
-        persist()
+        if !connections.contains(where: { $0.id == connection.id }) {
+            connections.append(connection)
+            persist()
+        }
         openConnection(connection, autoConnect: true)
     }
 }
