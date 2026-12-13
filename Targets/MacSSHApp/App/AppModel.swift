@@ -980,23 +980,25 @@ final class AppModel {
         }
         let store = SessionHistoryStore.shared
 
+        let now = Date()
         for tab in localTabs {
-            // Only persist local scrollback for non-daemon tabs (daemon tabs preserve live scrollback
-            // in macsshd's replay buffer) or when restoreLocalTerminalHistory is explicitly used.
-            guard !tab.isDaemonBacked else { continue }
             let limit = min(max(settings.scrollbackHistoryLimit, 100), 50_000)
             if let text = tab.surfaceView.readFullVTText(maxLines: limit) ?? tab.surfaceView.readFullText(maxLines: limit) {
                 let cleaned = SessionHistoryStore.sanitizeHistoryText(text)
-                let lines = cleaned.components(separatedBy: "\n").filter { !SessionHistoryStore.stripANSI($0).trimmingCharacters(in: .whitespaces).isEmpty }
-                
-                // If the terminal has been cleared (only 1-3 prompt lines or empty), clear persisted history
-                guard lines.count > 3 else {
+                let nonEmptyCount = SessionHistoryFormatter.nonEmptyLineCount(in: cleaned)
+
+                // Avoid erasing persisted history if save fires right after launch before the PTY renders.
+                if nonEmptyCount == 0 && now.timeIntervalSince(tab.connectedAt) < 2.0 {
+                    continue
+                }
+
+                guard nonEmptyCount >= SessionHistoryFormatter.minimumNonEmptyLineCount else {
                     store.remove(tabID: tab.id)
                     continue
                 }
-                
+
                 let metadata = SessionHistoryStore.Metadata(
-                    quittedAt: Date(),
+                    quittedAt: now,
                     tabName: tab.name
                 )
                 store.save(tabID: tab.id, text: cleaned, metadata: metadata)
@@ -1053,9 +1055,6 @@ final class AppModel {
 
             let daemonKey = tabDict["daemonSessionKey"] ?? uuid.uuidString
 
-            // Only write a temp restore file if the tab will actually run a direct shell
-            // (when `keepLocalSessionsAlive` uses macsshd, the bridge command takes over and
-            // writing a restore file would leak plaintext scrollback in NSTemporaryDirectory).
             let willUseDaemon = settings.keepLocalSessionsAlive
                 && DaemonClient.bridgeCommand(
                     sessionKey: daemonKey,
@@ -1064,15 +1063,22 @@ final class AppModel {
                 ) != nil
 
             var restoreCmd: String? = nil
-            if !willUseDaemon,
-               settings.restoreLocalTerminalHistory,
-               let (historyText, meta) = SessionHistoryStore.shared.load(tabID: uuid) {
-                restoreCmd = SessionHistoryStore.prepareHistoryRestoreCommand(
-                    tabID: uuid,
-                    historyText: historyText,
-                    quittedAt: meta.quittedAt,
-                    lineLimit: settings.scrollbackHistoryLimit
-                )
+            var historyTabID: UUID? = nil
+            var historyLineLimit: Int? = nil
+            if settings.restoreLocalTerminalHistory {
+                if willUseDaemon {
+                    if SessionHistoryStore.shared.hasHistory(tabID: uuid) {
+                        historyTabID = uuid
+                        historyLineLimit = settings.scrollbackHistoryLimit
+                    }
+                } else if let (historyText, meta) = SessionHistoryStore.shared.load(tabID: uuid) {
+                    restoreCmd = SessionHistoryStore.prepareHistoryRestoreCommand(
+                        tabID: uuid,
+                        historyText: historyText,
+                        quittedAt: meta.quittedAt,
+                        lineLimit: settings.scrollbackHistoryLimit
+                    )
+                }
             }
 
             let built = LocalTerminalTab.makeSurfaceConfig(
@@ -1080,6 +1086,8 @@ final class AppModel {
                 title: name,
                 workingDirectory: NSHomeDirectory(),
                 fallbackCommand: restoreCmd,
+                historyTabID: historyTabID,
+                historyLineLimit: historyLineLimit,
                 settings: settings
             )
 

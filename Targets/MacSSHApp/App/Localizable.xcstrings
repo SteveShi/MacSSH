@@ -1724,18 +1724,18 @@
         }
       }
     },
-    "Disabled while 'Keep Local Sessions Alive in Background' is active (background daemon preserves live scrollback).": {
+    "Restores saved history when starting a new local terminal session (such as after a reboot or daemon restart). Live background sessions replay directly from macsshd.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Disabled while 'Keep Local Sessions Alive in Background' is active (background daemon preserves live scrollback)."
+            "value": "Restores saved history when starting a new local terminal session (such as after a reboot or daemon restart). Live background sessions replay directly from macsshd."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启用“在后台保持本地会话运行”时已禁用（后台守护进程会保留实时回滚记录）。"
+            "value": "重启系统或后台服务后新建本地终端会话时恢复已保存的历史记录；后台存活的会话保留实时回滚记录。"
           }
         }
       }
@@ -3696,6 +3696,22 @@
         }
       }
     },
+    "No Matching Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无匹配设置项"
+          }
+        }
+      }
+    },
     "No Terminal Open": {
       "localizations": {
         "en": {
@@ -4943,6 +4959,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择私钥"
+          }
+        }
+      }
+    },
+    "Search Settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索设置"
           }
         }
       }
@@ -6297,6 +6329,134 @@
           "stringUnit": {
             "state": "translated",
             "value": "MacSSH 2.4 新功能"
+          }
+        }
+      }
+    },
+    "What's New in MacSSH 2.5": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What's New in MacSSH 2.5"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MacSSH 2.5 新功能"
+          }
+        }
+      }
+    },
+    "Redesigned native sidebar Settings with instant search, and persistent terminal history that works seamlessly with macsshd.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redesigned native sidebar Settings with instant search, and persistent terminal history that works seamlessly with macsshd."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全新原生侧边栏设置与实时搜索，以及与 macsshd 协同工作的持久终端历史记录。"
+          }
+        }
+      }
+    },
+    "Native Sidebar Settings & Instant Search": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native Sidebar Settings & Instant Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生侧边栏设置与实时搜索"
+          }
+        }
+      }
+    },
+    "Rebuilt preferences with a macOS System Settings sidebar, colorful category icons, and instant bilingual keyword filtering.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuilt preferences with a macOS System Settings sidebar, colorful category icons, and instant bilingual keyword filtering."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以类 macOS 系统设置侧边栏重构偏好设置，支持彩色分类图标与中英文实时关键字检索。"
+          }
+        }
+      }
+    },
+    "Persistent History with Background Daemon": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistent History with Background Daemon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台保活模式持久历史记录"
+          }
+        }
+      }
+    },
+    "Load Previous Terminal History now works alongside Keep Local Sessions Alive—surviving reboots and daemon restarts without duplicate replay.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Previous Terminal History now works alongside Keep Local Sessions Alive—surviving reboots and daemon restarts without duplicate replay."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「加载上次终端历史记录」现已与后台保活协同工作，重启系统或后台服务后保留历史且避免重复回放。"
+          }
+        }
+      }
+    },
+    "Cleaner, Self-Explanatory Controls": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleaner, Self-Explanatory Controls"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更精炼清晰的设置界面"
+          }
+        }
+      }
+    },
+    "Streamlined preference panes with concise labels, generous window sizing, and zero clutter across all seven sections.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Streamlined preference panes with concise labels, generous window sizing, and zero clutter across all seven sections."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精简七个设置面板的冗余说明文字，扩大窗口布局空间，让每项配置一目了然。"
           }
         }
       }

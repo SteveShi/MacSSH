@@ -850,4 +850,217 @@ struct MacSSHTests {
         let emptyMetrics = TerminalSessionViewModel.parseMetricsOutput("CPU_Model:\n", timeInterval: 3.0, prevCpu: &prevCpu, prevNet: &prevNet)
         #expect(emptyMetrics.cpuModel == "Unknown")
     }
+
+    @Test("SessionHistoryFormatter validates regular files, threshold, bridge args, and daemon cold/warm restore E2E")
+    @MainActor
+    func testDaemonBackedHistoryRestoreEndToEnd() throws {
+        let shortTag = String(UUID().uuidString.prefix(8)).lowercased()
+        let baseTmp = URL(fileURLWithPath: "/private/tmp/mssh-\(shortTag)", isDirectory: true)
+        let historyDir = baseTmp.appendingPathComponent("h", isDirectory: true)
+        let runDir = baseTmp.appendingPathComponent("r", isDirectory: true)
+        try FileManager.default.createDirectory(at: historyDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseTmp) }
+
+        let tabID = UUID()
+        let store = SessionHistoryStore(historyDirectory: historyDir)
+        #expect(store.hasHistory(tabID: tabID) == false)
+
+        // 1. Threshold check: < 3 non-empty lines produces nil; >= 3 lines restores cleanly.
+        let quitTime = Date(timeIntervalSince1970: 1_760_000_000)
+        #expect(SessionHistoryFormatter.formattedRestorePayload(
+            historyText: "prompt1\nprompt2\n",
+            quittedAt: quitTime
+        ) == nil)
+
+        let sampleHistory = """
+        Last login: Sun Dec 13 09:00:00 on ttys001
+        ─── >_* Quitted at 12/12 10:00 ───
+        steve@Mac ~ % echo first-command-marker
+        first-command-marker
+        steve@Mac ~ % echo second-command-marker
+        second-command-marker
+        """
+        store.save(
+            tabID: tabID,
+            text: sampleHistory,
+            metadata: SessionHistoryStore.Metadata(quittedAt: quitTime, tabName: "Terminal 1")
+        )
+        #expect(store.hasHistory(tabID: tabID) == true)
+
+        let loadedPayload = try #require(
+            SessionHistoryFormatter.loadFormattedRestorePayload(
+                tabID: tabID,
+                lineLimit: 200,
+                historyDirectory: historyDir
+            )
+        )
+        #expect(loadedPayload.contains("first-command-marker"))
+        #expect(loadedPayload.contains("second-command-marker"))
+        #expect(!loadedPayload.contains("Last login:"))
+        #expect(loadedPayload.contains("Quitted at"))
+        #expect(loadedPayload.contains("Restored at"))
+
+        // 2. Symlink rejection on history files (O_NOFOLLOW).
+        let symlinkTabID = UUID()
+        let realTxt = baseTmp.appendingPathComponent("external.txt")
+        try Data(sampleHistory.utf8).write(to: realTxt)
+        try FileManager.default.createSymbolicLink(
+            at: SessionHistoryFormatter.textFileURL(for: symlinkTabID, in: historyDir),
+            withDestinationURL: realTxt
+        )
+        let metaURL = SessionHistoryFormatter.metaFileURL(for: symlinkTabID, in: historyDir)
+        let metaEncoder = JSONEncoder()
+        metaEncoder.dateEncodingStrategy = .iso8601
+        try metaEncoder.encode(SessionHistoryMetadata(quittedAt: quitTime, tabName: "Symlink")).write(to: metaURL)
+        #expect(SessionHistoryFormatter.loadFormattedRestorePayload(tabID: symlinkTabID, historyDirectory: historyDir) == nil)
+
+        // 3. Bridge command includes --history-tab and --history-limit only when historyTabID is provided.
+        let cliPath = try #require(DaemonPaths.resolveExecutable(named: "macssh-cli"))
+        let daemonPath = try #require(DaemonPaths.resolveExecutable(named: "macsshd"))
+        let sessionKey = "e2e-hist-\(UUID().uuidString.lowercased())"
+
+        let withHistoryCmd = try #require(DaemonClient.bridgeCommand(
+            sessionKey: sessionKey,
+            title: "Terminal 1",
+            workingDirectory: baseTmp.path,
+            historyTabID: tabID,
+            historyLineLimit: 2500
+        ))
+        #expect(withHistoryCmd.contains("--history-tab"))
+        #expect(withHistoryCmd.contains(tabID.uuidString))
+        #expect(withHistoryCmd.contains("--history-limit 2500"))
+
+        let withoutHistoryCmd = try #require(DaemonClient.bridgeCommand(
+            sessionKey: sessionKey,
+            title: "Terminal 1",
+            workingDirectory: baseTmp.path
+        ))
+        #expect(!withoutHistoryCmd.contains("--history-tab"))
+
+        // 4. Real E2E against isolated macsshd + macssh-cli over a real PTY.
+        var baseEnv = ProcessInfo.processInfo.environment
+        baseEnv["MACSSH_RUN_DIR"] = runDir.path
+        baseEnv["MACSSH_HISTORY_DIR"] = historyDir.path
+
+        let daemonProc = Process()
+        daemonProc.executableURL = URL(fileURLWithPath: daemonPath)
+        daemonProc.environment = baseEnv
+        daemonProc.standardOutput = FileHandle.nullDevice
+        daemonProc.standardError = FileHandle.nullDevice
+        try daemonProc.run()
+        defer {
+            if daemonProc.isRunning {
+                daemonProc.terminate()
+                daemonProc.waitUntilExit()
+            }
+        }
+
+        // Wait for isolated macsshd socket to become ready.
+        let sockPath = runDir.appendingPathComponent("macsshd.sock").path
+        var daemonReady = false
+        for _ in 0..<50 {
+            if FileManager.default.fileExists(atPath: sockPath) {
+                daemonReady = true
+                break
+            }
+            usleep(50_000)
+        }
+        #expect(daemonReady == true)
+
+        func runBridgeOnPTY(
+            arguments: [String],
+            waitForMarker: String,
+            timeoutSeconds: TimeInterval = 5.0
+        ) throws -> String {
+            var masterFD: Int32 = -1
+            var slaveFD: Int32 = -1
+            #expect(openpty(&masterFD, &slaveFD, nil, nil, nil) == 0)
+            defer {
+                if masterFD >= 0 { Darwin.close(masterFD) }
+                if slaveFD >= 0 { Darwin.close(slaveFD) }
+            }
+            let flags = fcntl(masterFD, F_GETFL)
+            if flags >= 0 { _ = fcntl(masterFD, F_SETFL, flags | O_NONBLOCK) }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cliPath)
+            proc.arguments = arguments
+            proc.environment = baseEnv
+            let slaveHandle = FileHandle(fileDescriptor: slaveFD, closeOnDealloc: false)
+            proc.standardInput = slaveHandle
+            proc.standardOutput = slaveHandle
+            proc.standardError = slaveHandle
+            try proc.run()
+            Darwin.close(slaveFD)
+            slaveFD = -1
+
+            defer {
+                if proc.isRunning {
+                    proc.terminate()
+                    proc.waitUntilExit()
+                }
+            }
+
+            var collected = Data()
+            var buf = [UInt8](repeating: 0, count: 8192)
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while Date() < deadline {
+                var pfd = pollfd(fd: masterFD, events: Int16(POLLIN), revents: 0)
+                if Darwin.poll(&pfd, 1, 50) > 0, (pfd.revents & Int16(POLLIN)) != 0 {
+                    let n = Darwin.read(masterFD, &buf, buf.count)
+                    if n > 0 {
+                        collected.append(buf, count: n)
+                        let text = String(decoding: collected, as: UTF8.self)
+                        if text.contains(waitForMarker) {
+                            break
+                        }
+                    }
+                }
+            }
+            return String(decoding: collected, as: UTF8.self)
+        }
+
+        let bridgeArgs = [
+            "bridge",
+            "--session", sessionKey,
+            "--name", "Terminal 1",
+            "--cwd", baseTmp.path,
+            "--shell", "/bin/sh",
+            "--history-tab", tabID.uuidString,
+            "--history-limit", "500"
+        ]
+
+        // Cold start: macsshd creates new session via restore-exec and emits saved history + dividers.
+        let coldOutput = try runBridgeOnPTY(arguments: bridgeArgs, waitForMarker: "Restored at")
+        #expect(coldOutput.contains("first-command-marker"))
+        #expect(coldOutput.contains("second-command-marker"))
+        #expect(coldOutput.contains("Quitted at"))
+        #expect(coldOutput.contains("Restored at"))
+
+        // Warm reattach: macsshd already holds the live session, so restore-exec is NOT re-run (no duplicate dividers).
+        let warmOutput = try runBridgeOnPTY(arguments: bridgeArgs, waitForMarker: "Restored at")
+        let dividerOccurrences = warmOutput.components(separatedBy: "Quitted at").count - 1
+        #expect(dividerOccurrences == 1)
+    }
+
+    @Test("SettingsSearchItem filters categories and keywords accurately with stable unique IDs")
+    @MainActor
+    func testSettingsSearchCatalogAndFiltering() {
+        let items = SettingsSearchItem.allItems
+        let uniqueIDs = Set(items.map(\.id))
+        #expect(uniqueIDs.count == items.count)
+        #expect(SettingsSearchItem.search("").isEmpty)
+
+        let daemonHits = SettingsSearchItem.search("macsshd")
+        #expect(daemonHits.contains(where: { $0.category == .terminal }))
+
+        let syncHits = SettingsSearchItem.search("gist")
+        #expect(syncHits.contains(where: { $0.category == .sync }))
+
+        let emptyHits = SettingsSearchItem.search("nonexistent-setting-xyz")
+        #expect(emptyHits.isEmpty)
+        #expect(SettingsCategory.terminal.matches(query: "scrollback") == true)
+        #expect(SettingsCategory.sftp.matches(query: "scrollback") == false)
+    }
 }

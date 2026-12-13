@@ -117,6 +117,44 @@ struct EncryptionHelper {
     }
 }
 
+struct SyncPayloadDecoder {
+    static func decode(
+        _ data: Data,
+        requireEncrypted: Bool,
+        masterPassword: String
+    ) async throws -> Data {
+        if let contentString = String(data: data, encoding: .utf8), contentString.hasPrefix("MACSSH_ENC:") {
+            guard !masterPassword.isEmpty else {
+                throw NSError(
+                    domain: "MacSSH",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: String(localized: "Data is encrypted. Please provide your master password.")]
+                )
+            }
+            let decryptedString = try await EncryptionHelper.decryptAsync(
+                encryptedText: contentString,
+                password: masterPassword
+            )
+            guard let decryptedData = decryptedString.data(using: .utf8) else {
+                throw NSError(
+                    domain: "MacSSH",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert decrypted text to data")]
+                )
+            }
+            return decryptedData
+        }
+        if requireEncrypted {
+            throw NSError(
+                domain: "MacSSH",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: String(localized: "Remote sync data is unencrypted while 'Encrypt Sync Data' is enabled.")]
+            )
+        }
+        return data
+    }
+}
+
 struct GistSyncResponse: Codable {
     let id: String
     let html_url: String?

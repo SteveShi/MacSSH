@@ -78,6 +78,8 @@ final class LocalTerminalTab: Identifiable {
         title: String,
         workingDirectory: String?,
         fallbackCommand: String? = nil,
+        historyTabID: UUID? = nil,
+        historyLineLimit: Int? = nil,
         settings: AppSettings
     ) -> (config: GhosttySurfaceConfiguration, isDaemonBacked: Bool) {
         var config = GhosttySurfaceConfiguration()
@@ -89,7 +91,9 @@ final class LocalTerminalTab: Identifiable {
            let bridge = DaemonClient.bridgeCommand(
                sessionKey: sessionKey,
                title: title,
-               workingDirectory: resolvedCwd
+               workingDirectory: resolvedCwd,
+               historyTabID: historyTabID,
+               historyLineLimit: historyLineLimit
            ) {
             config.command = bridge
             return (config, true)

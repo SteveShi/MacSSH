@@ -95,7 +95,9 @@ public final class DaemonClient {
         sessionKey: String,
         title: String,
         workingDirectory: String?,
-        shell: String? = nil
+        shell: String? = nil,
+        historyTabID: UUID? = nil,
+        historyLineLimit: Int? = nil
     ) -> String? {
         guard let cliPath = DaemonPaths.resolveExecutable(named: "macssh-cli") else {
             return nil
@@ -113,6 +115,14 @@ public final class DaemonClient {
         if let shell, !shell.isEmpty {
             args.append("--shell")
             args.append(ShellQuoting.quote(shell))
+        }
+        if let historyTabID {
+            args.append("--history-tab")
+            args.append(ShellQuoting.quote(historyTabID.uuidString))
+            if let historyLineLimit {
+                args.append("--history-limit")
+                args.append(String(min(max(historyLineLimit, 100), 50_000)))
+            }
         }
         return args.joined(separator: " ")
     }

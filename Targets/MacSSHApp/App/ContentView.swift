@@ -159,9 +159,9 @@ struct ContentView: View {
             } else if case .connection = model.sidebarSelection, sidebarTab != .remote {
                 sidebarTab = .remote
             }
-            if lastSeenWhatsNewVersion != "2.4.0" {
+            if lastSeenWhatsNewVersion != "2.5.0" {
                 model.showingWhatsNew = true
-                lastSeenWhatsNewVersion = "2.4.0"
+                lastSeenWhatsNewVersion = "2.5.0"
             }
             triggerInputSourceSwitch()
         }

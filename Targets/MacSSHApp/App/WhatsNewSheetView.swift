@@ -12,10 +12,10 @@ struct WhatsNewSheetView: View {
                     .foregroundStyle(.tint)
                     .padding(.top, 8)
 
-                Text(String(localized: "What's New in MacSSH 2.4"))
+                Text(String(localized: "What's New in MacSSH 2.5"))
                     .font(.title2.bold())
 
-                Text(String(localized: "Ghostty 1.4.0 terminal engine, OSC 7501 Program Status & AI agent tracking, and background tab GPU memory optimization."))
+                Text(String(localized: "Redesigned native sidebar Settings with instant search, and persistent terminal history that works seamlessly with macsshd."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -25,24 +25,24 @@ struct WhatsNewSheetView: View {
             // Feature Highlights
             VStack(alignment: .leading, spacing: 18) {
                 featureRow(
-                    icon: "exclamationmark.bubble.fill",
+                    icon: "sidebar.left",
+                    iconColor: .blue,
+                    title: String(localized: "Native Sidebar Settings & Instant Search"),
+                    subtitle: String(localized: "Rebuilt preferences with a macOS System Settings sidebar, colorful category icons, and instant bilingual keyword filtering.")
+                )
+
+                featureRow(
+                    icon: "clock.arrow.trianglehead.counterclockwise.rotate.90",
                     iconColor: .orange,
-                    title: String(localized: "Program Status Protocol (OSC 7501 & OSC 9;4)"),
-                    subtitle: String(localized: "Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input.")
+                    title: String(localized: "Persistent History with Background Daemon"),
+                    subtitle: String(localized: "Load Previous Terminal History now works alongside Keep Local Sessions Alive—surviving reboots and daemon restarts without duplicate replay.")
                 )
 
                 featureRow(
-                    icon: "bolt.horizontal.fill",
-                    iconColor: .cyan,
-                    title: String(localized: "Ghostty 1.4.0 Engine & Scrollback Compression"),
-                    subtitle: String(localized: "Upgraded to Ghostty 1.4.0 with lossless scrollback compression, OSC 8 hover link previews, and Kitty multi-MIME clipboard support.")
-                )
-
-                featureRow(
-                    icon: "memorychip.fill",
+                    icon: "sparkles.rectangle.stack",
                     iconColor: .green,
-                    title: String(localized: "Background Tab GPU Resource Release"),
-                    subtitle: String(localized: "Inactive terminal tabs automatically release Metal textures and framebuffers, restoring rendering in under 1ms when switched back.")
+                    title: String(localized: "Cleaner, Self-Explanatory Controls"),
+                    subtitle: String(localized: "Streamlined preference panes with concise labels, generous window sizing, and zero clutter across all seven sections.")
                 )
             }
             .padding(.horizontal, 16)

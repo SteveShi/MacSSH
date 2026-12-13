@@ -49,6 +49,8 @@ private enum MacSSHCLI {
                 try runSSH(args: remaining)
             case "bridge":
                 try runBridge(args: remaining)
+            case "restore-exec":
+                try runRestoreExec(args: remaining)
             case "help", "--help", "-h":
                 printUsage()
             case "version", "--version", "-v":
@@ -492,6 +494,8 @@ private enum MacSSHCLI {
         var cwd: String?
         var shell: String?
         var command: [String]?
+        var historyTab: String?
+        var historyLimit: Int = 10_000
         var attributes: [String: String] = [:]
 
         var index = 0
@@ -529,6 +533,18 @@ private enum MacSSHCLI {
                 }
                 shell = args[index + 1]
                 index += 2
+            case "--history-tab":
+                guard index + 1 < args.count else {
+                    throw CLIError.invalidUsage("'--history-tab' requires a tab UUID.")
+                }
+                historyTab = args[index + 1]
+                index += 2
+            case "--history-limit":
+                guard index + 1 < args.count, let parsed = Int(args[index + 1]), parsed > 0 else {
+                    throw CLIError.invalidUsage("'--history-limit' requires a positive integer.")
+                }
+                historyLimit = min(max(parsed, 100), 50_000)
+                index += 2
             case "--attr":
                 guard index + 1 < args.count else {
                     throw CLIError.invalidUsage("'--attr' requires a key=value pair.")
@@ -553,6 +569,24 @@ private enum MacSSHCLI {
             }
         }
 
+        // Only attach a restore-exec startup command when no explicit command was given;
+        // macsshd ignores `command` if the session is already alive in the daemon.
+        if command == nil,
+           let rawTab = historyTab,
+           let tabUUID = UUID(uuidString: rawTab),
+           let cliPath = DaemonPaths.resolveExecutable(named: "macssh-cli") {
+            var restoreArgs = [
+                cliPath,
+                "restore-exec",
+                "--tab", tabUUID.uuidString,
+                "--limit", String(historyLimit)
+            ]
+            if let shell, !shell.isEmpty {
+                restoreArgs.append(contentsOf: ["--shell", shell])
+            }
+            command = restoreArgs
+        }
+
         let resolvedKey = sessionKey ?? UUID().uuidString
         try BridgeRunner.run(
             sessionKey: resolvedKey,
@@ -562,6 +596,89 @@ private enum MacSSHCLI {
             command: command,
             attributes: attributes.isEmpty ? nil : attributes
         )
+    }
+
+    private static func runRestoreExec(args: [String]) throws -> Never {
+        var tabID: UUID?
+        var lineLimit = 10_000
+        var preferredShell: String?
+
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            switch arg {
+            case "--tab":
+                guard index + 1 < args.count, let parsed = UUID(uuidString: args[index + 1]) else {
+                    throw CLIError.invalidUsage("'--tab' requires a valid UUID.")
+                }
+                tabID = parsed
+                index += 2
+            case "--limit":
+                guard index + 1 < args.count, let parsed = Int(args[index + 1]), parsed > 0 else {
+                    throw CLIError.invalidUsage("'--limit' requires a positive integer.")
+                }
+                lineLimit = min(max(parsed, 100), 50_000)
+                index += 2
+            case "--shell":
+                guard index + 1 < args.count else {
+                    throw CLIError.invalidUsage("'--shell' requires a shell path.")
+                }
+                preferredShell = args[index + 1]
+                index += 2
+            default:
+                throw CLIError.invalidUsage("Unknown argument '\(arg)' for 'restore-exec'.")
+            }
+        }
+
+        if let tabID,
+           let payload = SessionHistoryFormatter.loadFormattedRestorePayload(tabID: tabID, lineLimit: lineLimit) {
+            _ = try? UnixSocketWire.writeAll(fd: STDOUT_FILENO, bytes: Array(payload.utf8))
+        }
+
+        let shellPath = resolveLoginShell(preferred: preferredShell)
+        execLoginShell(shellPath)
+    }
+
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        return FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    private static func resolveLoginShell(preferred: String?) -> String {
+        if let preferred, !preferred.isEmpty, isExecutableRegularFile(atPath: preferred) {
+            return preferred
+        }
+        if let envShell = ProcessInfo.processInfo.environment["SHELL"], !envShell.isEmpty, isExecutableRegularFile(atPath: envShell) {
+            return envShell
+        }
+        if let pw = getpwuid(getuid()), let shellPtr = pw.pointee.pw_shell {
+            let pwShell = String(cString: shellPtr)
+            if !pwShell.isEmpty, isExecutableRegularFile(atPath: pwShell) {
+                return pwShell
+            }
+        }
+        if isExecutableRegularFile(atPath: "/bin/zsh") {
+            return "/bin/zsh"
+        }
+        return "/bin/sh"
+    }
+
+    private static func execLoginShell(_ shellPath: String) -> Never {
+        for candidate in [shellPath, "/bin/zsh", "/bin/sh"] {
+            guard isExecutableRegularFile(atPath: candidate) else { continue }
+            let cPath = strdup(candidate)
+            let cFlag = strdup("-l")
+            var argv: [UnsafeMutablePointer<CChar>?] = [cPath, cFlag, nil]
+            _ = argv.withUnsafeMutableBufferPointer { buf in
+                Darwin.execv(candidate, buf.baseAddress)
+            }
+            if let cPath { free(cPath) }
+            if let cFlag { free(cFlag) }
+        }
+        Darwin._exit(127)
     }
 
     // MARK: - Formatting & Parsing Helpers

@@ -1,3 +1,21 @@
+## [2.5.0] - 2026-12-13
+
+### Added
+- **Redesigned macOS Sidebar Settings & Search**: Rebuilt `SettingsView` with a native macOS `NavigationSplitView` sidebar, colorful category icon badges, live bilingual sidebar search (`SettingsSearchItem`), and a roomier `700×560` window layout. Split the settings monolith into 7 dedicated pane modules (`General`, `Appearance`, `Terminal`, `SFTP`, `Data`, `Sync`, `About`), extracted `SyncPayloadDecoder` into `SyncService.swift`, and removed redundant explanatory footers for cleaner scannability.
+
+### Fixed
+- **Persistent Local Terminal History with `macsshd`**: Fixed a conflict where enabling "Keep Local Sessions Alive in Background" disabled and bypassed "Load Previous Terminal History", leaving terminals empty after reboots, daemon restarts, or shell exits. Extracted `SessionHistoryFormatter` into `MacSSHDaemonShared` with `O_NOFOLLOW` regular-file verification, added `macssh-cli restore-exec` and `bridge --history-tab / --history-limit`, enabled scrollback persistence for daemon-backed tabs, and ensured live daemon reattaches replay from `macsshd` without duplicating disk history or leaving `/tmp` files.
+
+---
+
+### Chinese
+### 新增
+- **全新 macOS 侧边栏设置与搜索**：以原生 `NavigationSplitView` 重构 `SettingsView`，配备彩色圆角分类图标、实时中英双语侧边栏搜索（`SettingsSearchItem`）与更舒展的 `700×560` 窗口布局；将设置页拆分为 7 个独立子面板文件（通用、外观、终端、SFTP、数据、同步、关于），抽离 `SyncPayloadDecoder` 至 `SyncService.swift`，并精简冗余说明性副标题文字。
+
+### 修复
+- **后台保活模式下的本地终端历史恢复**：修复启用「在后台保持本地终端会话存活」时「加载上次终端历史记录」被禁用且无法在系统重启、守护进程重启或 Shell 退出后恢复历史记录的缺陷。将历史格式化与 `O_NOFOLLOW` 安全读取抽取至 `MacSSHDaemonShared/SessionHistoryFormatter.swift`，新增 `macssh-cli restore-exec` 与 `bridge --history-tab / --history-limit`，开放守护进程标签页历史持久化，并在热重连存活会话时由 `macsshd` 直接回放而不产生重复记录或 `/tmp` 临时文件残留。
+
+---
 ## [2.4.14] - 2026-12-09
 
 ### Changed

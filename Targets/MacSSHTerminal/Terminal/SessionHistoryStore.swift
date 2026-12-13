@@ -6,23 +6,13 @@ import Foundation
 public final class SessionHistoryStore {
     public static let shared = SessionHistoryStore()
 
-    public struct Metadata: Codable, Sendable {
-        public let quittedAt: Date
-        public let tabName: String
-
-        public init(quittedAt: Date, tabName: String) {
-            self.quittedAt = quittedAt
-            self.tabName = tabName
-        }
-    }
+    public typealias Metadata = SessionHistoryMetadata
 
     private let fileManager = FileManager.default
     private let historyDir: URL
 
-    private init() {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        self.historyDir = appSupport.appendingPathComponent("MacSSH/local_session_history")
+    public init(historyDirectory: URL? = nil) {
+        self.historyDir = historyDirectory ?? SessionHistoryFormatter.defaultHistoryDirectory
         ensureDirectoryExists()
     }
 
@@ -35,27 +25,19 @@ public final class SessionHistoryStore {
     }
 
     private func textFileURL(for tabID: UUID) -> URL {
-        historyDir.appendingPathComponent("\(tabID.uuidString).txt")
+        SessionHistoryFormatter.textFileURL(for: tabID, in: historyDir)
     }
 
     private func metaFileURL(for tabID: UUID) -> URL {
-        historyDir.appendingPathComponent("\(tabID.uuidString).meta.json")
+        SessionHistoryFormatter.metaFileURL(for: tabID, in: historyDir)
     }
 
-    /// Maximum persisted scrollback payload per tab (2 MiB) to prevent launch stalls on huge single lines.
-    nonisolated public static let maxHistoryByteCount = 2 * 1024 * 1024
+    nonisolated public static var maxHistoryByteCount: Int {
+        SessionHistoryFormatter.maxHistoryByteCount
+    }
 
-    /// Truncates `text` to its trailing `maxBytes` UTF-8 bytes aligned on a valid Unicode scalar boundary.
     nonisolated public static func truncateTailUTF8(_ text: String, maxBytes: Int) -> String {
-        guard maxBytes > 0 else { return "" }
-        let utf8 = text.utf8
-        let count = utf8.count
-        guard count > maxBytes else { return text }
-        var idx = utf8.index(utf8.startIndex, offsetBy: count - maxBytes)
-        while idx < utf8.endIndex && (utf8[idx] & 0xC0) == 0x80 {
-            idx = utf8.index(after: idx)
-        }
-        return String(text[idx...])
+        SessionHistoryFormatter.truncateTailUTF8(text, maxBytes: maxBytes)
     }
 
     /// Saves the scrollback text and metadata for a specific tab.
@@ -80,6 +62,11 @@ public final class SessionHistoryStore {
         } catch {
             NSLog("[SessionHistoryStore] Failed to save history for tab \(tabID): \(error)")
         }
+    }
+
+    public func hasHistory(tabID: UUID) -> Bool {
+        fileManager.fileExists(atPath: textFileURL(for: tabID).path)
+            && fileManager.fileExists(atPath: metaFileURL(for: tabID).path)
     }
 
     /// Loads the saved scrollback text and metadata for a tab, if available.
@@ -144,49 +131,15 @@ public final class SessionHistoryStore {
 
     // MARK: - History Sanitization & Restore Helpers
 
-    private nonisolated static let ansiRegex = try? NSRegularExpression(
-        pattern: #"\x1B\[[0-9;?]*[a-zA-Z]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#,
-        options: []
-    )
-
-    /// Strips ANSI escape sequences (SGR, OSC, CSI) for plain text analysis.
     nonisolated public static func stripANSI(_ text: String) -> String {
-        guard let regex = ansiRegex else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+        SessionHistoryFormatter.stripANSI(text)
     }
 
-    /// Strips transient system banners and legacy divider artifacts from history text.
     nonisolated public static func sanitizeHistoryText(_ rawText: String) -> String {
-        let lines = rawText.components(separatedBy: "\n")
-        var cleaned: [String] = []
-        for line in lines {
-            let plainLine = stripANSI(line).trimmingCharacters(in: .whitespaces)
-            if plainLine.isEmpty {
-                cleaned.append(line)
-                continue
-            }
-            if (plainLine.contains("Quitted at") || plainLine.contains("Restored at")) &&
-               (plainLine.contains("───") || plainLine.contains("——")) {
-                continue
-            }
-            if plainLine.hasPrefix("Last login:") {
-                continue
-            }
-            cleaned.append(line)
-        }
-        while let first = cleaned.first, stripANSI(first).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeFirst()
-        }
-        while let last = cleaned.last, stripANSI(last).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeLast()
-        }
-        return cleaned.joined(separator: "\n")
+        SessionHistoryFormatter.sanitizeHistoryText(rawText)
     }
 
-    /// Generates a restore bootstrap inline command for a local terminal tab if history is present.
-    /// Uses an atomic inline shell pipeline instead of a secondary script to avoid double-spawning
-    /// login shells and loading user shell configuration twice.
+    /// Generates a restore bootstrap inline command for a direct (non-daemon) local terminal tab.
     nonisolated public static func prepareHistoryRestoreCommand(
         tabID: UUID,
         historyText: String,
@@ -194,31 +147,14 @@ public final class SessionHistoryStore {
         lineLimit: Int = 1000,
         restoredAt: Date = Date()
     ) -> String? {
-        let cleaned = sanitizeHistoryText(historyText)
-        guard !cleaned.isEmpty else { return nil }
-
-        let rawLines = cleaned.components(separatedBy: "\n")
-        let effectiveLimit = min(max(lineLimit, 100), 50_000)
-        let cappedLines = rawLines.count > effectiveLimit ? Array(rawLines.suffix(effectiveLimit)) : rawLines
-        guard cappedLines.count > 3 else { return nil }
-        let contentToRestore = cappedLines.joined(separator: "\n")
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "MM/dd HH:mm"
-        let quitStr = dateFormatter.string(from: quittedAt)
-        let restoreStr = dateFormatter.string(from: restoredAt)
-
-        let dividerQuit = "\u{1B}[90m─── >_* Quitted at \(quitStr) ───\u{1B}[0m"
-        let dividerRestore = "\u{1B}[90m─── >_* Restored at \(restoreStr) ───\u{1B}[0m"
-
-        let combined = """
-        \(contentToRestore)
-
-        \(dividerQuit)
-
-        \(dividerRestore)
-
-        """
+        guard let combined = SessionHistoryFormatter.formattedRestorePayload(
+            historyText: historyText,
+            quittedAt: quittedAt,
+            lineLimit: lineLimit,
+            restoredAt: restoredAt
+        ) else {
+            return nil
+        }
 
         let tmpTxtURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("macssh_restore_\(tabID.uuidString).txt")
