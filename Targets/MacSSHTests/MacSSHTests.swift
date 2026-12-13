@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -1062,5 +1063,102 @@ struct MacSSHTests {
         #expect(emptyHits.isEmpty)
         #expect(SettingsCategory.terminal.matches(query: "scrollback") == true)
         #expect(SettingsCategory.sftp.matches(query: "scrollback") == false)
+    }
+
+    @Test("Main window trailing toolbar actions remain right-aligned after close and Dock reopen")
+    @MainActor
+    func testToolbarTrailingActionsStayRightAlignedAfterReopen() async throws {
+        func verifyTrailingActionsAlignment(_ label: String, window: NSWindow) throws {
+            window.layoutIfNeeded()
+            let tb = try #require(window.toolbar)
+            let separatorIndex = try #require(
+                tb.items.firstIndex { $0.itemIdentifier.rawValue.contains("splitViewSeparator") },
+                "[\(label)] Expected splitViewSeparator toolbar item"
+            )
+            let detailItems = Array(tb.items.dropFirst(separatorIndex + 1))
+            let navIndex = try #require(
+                detailItems.firstIndex { $0.isNavigational && $0.view != nil },
+                "[\(label)] Expected navigational tab bar toolbar item"
+            )
+            let firstActionIndex = try #require(
+                detailItems.firstIndex { !$0.isNavigational && $0.view != nil },
+                "[\(label)] Expected trailing toolbar action item"
+            )
+            let hasFlexibleSpaceBetween = detailItems[navIndex..<firstActionIndex].contains {
+                $0.itemIdentifier == .flexibleSpace
+            }
+            #expect(
+                hasFlexibleSpaceBetween,
+                "[\(label)] Expected NSToolbarFlexibleSpaceItem between tab bar and trailing actions"
+            )
+
+            let navItem = detailItems[navIndex]
+            let actionItems = detailItems.filter { !$0.isNavigational && $0.view != nil }
+            #expect(actionItems.count >= 2, "[\(label)] Expected trailing toolbar action items")
+
+            let navFrame = navItem.view!.convert(navItem.view!.bounds, to: nil)
+            let firstActionFrame = try #require(actionItems.first?.view).convert(actionItems.first!.view!.bounds, to: nil)
+            let lastActionFrame = try #require(actionItems.last?.view).convert(actionItems.last!.view!.bounds, to: nil)
+
+            let gapFromTabBar = firstActionFrame.minX - navFrame.maxX
+            let trailingInset = window.frame.width - lastActionFrame.maxX
+
+            #expect(
+                trailingInset < 40,
+                "[\(label)] Trailing toolbar actions should stay pinned near the right edge (inset=\(trailingInset), gap=\(gapFromTabBar))"
+            )
+            #expect(
+                gapFromTabBar > 100,
+                "[\(label)] Trailing toolbar actions collapsed next to the tab bar (gap=\(gapFromTabBar))"
+            )
+        }
+
+        try await Task.sleep(for: .milliseconds(600))
+        let initialWindow = NSApp.windows.first { $0.identifier?.rawValue.contains("MacSSHMainWindow") == true }
+        let win1 = try #require(initialWindow)
+        try verifyTrailingActionsAlignment("INITIAL", window: win1)
+
+        // Close window
+        win1.performClose(nil)
+        try await Task.sleep(for: .milliseconds(500))
+
+        // Dispatch exact kAEReopenApplication AppleEvent to self (same as Dock icon click)
+        var pid = ProcessInfo.processInfo.processIdentifier
+        let targetDesc = NSAppleEventDescriptor(descriptorType: typeKernelProcessID, bytes: &pid, length: MemoryLayout<pid_t>.size)
+        let event = NSAppleEventDescriptor.appleEvent(
+            withEventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: targetDesc,
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        var reply = AppleEvent()
+        let status = AESendMessage(event.aeDesc!, &reply, AESendMode(kAENoReply), kAEDefaultTimeout)
+        #expect(status == noErr)
+        try await Task.sleep(for: .milliseconds(1000))
+
+        let reopenedWindow = NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.contains("MacSSHMainWindow") == true }
+        let win2 = try #require(reopenedWindow)
+        try verifyTrailingActionsAlignment("REOPENED", window: win2)
+
+        // Verify toggling inspector and switching between Local / Remote modes preserves alignment
+        if let appModel = AppModel.shared {
+            let originalSelection = appModel.sidebarSelection
+            defer { appModel.sidebarSelection = originalSelection }
+
+            if let localTab = appModel.activeLocalTab {
+                let originalInspector = localTab.showInspector
+                defer { localTab.showInspector = originalInspector }
+                localTab.showInspector = !originalInspector
+                try await Task.sleep(for: .milliseconds(400))
+                try verifyTrailingActionsAlignment("REOPENED_INSPECTOR_TOGGLED", window: win2)
+            }
+
+            if let conn = appModel.connections.first {
+                appModel.sidebarSelection = .connection(conn.id)
+                try await Task.sleep(for: .milliseconds(400))
+                try verifyTrailingActionsAlignment("REOPENED_REMOTE", window: win2)
+            }
+        }
     }
 }

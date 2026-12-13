@@ -1,3 +1,15 @@
+## [2.5.1] - 2026-12-13
+
+### Fixed
+- **Main Window Toolbar Alignment on Dock Reopen**: Added `.toolbar(removing: .title)` and `ToolbarSpacer(.flexible)` to `ContentView`'s detail toolbar so trailing toolbar actions (Background Sessions, Split Terminal, Inspector toggle) stay right-aligned beside an explicit flexible spacer after closing the window and reopening from the Dock. Added a regression test verifying toolbar item order and trailing alignment across launch, Dock reopen, inspector toggle, and Local/Remote mode switches.
+
+---
+
+### Chinese
+### 修复
+- **主窗口重开后工具栏图标对齐**：`ContentView` 详情工具栏新增 `.toolbar(removing: .title)` 与 `ToolbarSpacer(.flexible)`，解决关闭主窗口并点击 Dock 图标重开后右侧按钮组（后台会话、分屏终端、检查器切换）偏移至标签页旁的问题，补充覆盖首次启动、Dock 重开、检查器切换与本地/远程模式切换的回归测试。
+
+---
 ## [2.5.0] - 2026-12-13
 
 ### Added

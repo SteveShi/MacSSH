@@ -257,6 +257,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ThemeColors.terminalBackground(isDark: settings.isDarkMode))
             .toolbarBackground(.hidden, for: .windowToolbar)
+            .toolbar(removing: .title)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     TitlebarSessionTabBar(
@@ -271,6 +272,9 @@ struct ContentView: View {
                             }
                         }
                     )
+                }
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.flexible)
                 }
             }
         }
