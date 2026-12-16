@@ -5,15 +5,15 @@ let project = Project(
     packages: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
         .package(url: "https://github.com/SteveShi/MactermKit.git", from: "1.0.40"),
-        .package(url: "https://github.com/SteveShi/SSH2Kit.git", from: "1.3.36")
+        .package(url: "https://github.com/SteveShi/SSH2Kit.git", from: "1.3.37")
     ],
     settings: .settings(
         base: [
             "MACOSX_DEPLOYMENT_TARGET": "26.0",
             "SWIFT_VERSION": "6.0",
             "PRODUCT_NAME": "MacSSH",
-            "MARKETING_VERSION": "2.5.2",
-            "CURRENT_PROJECT_VERSION": "20502",
+            "MARKETING_VERSION": "2.5.3",
+            "CURRENT_PROJECT_VERSION": "20503",
             "ARCHS": "arm64",
             "ONLY_ACTIVE_ARCH": "NO"
         ]
