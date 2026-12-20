@@ -1,5 +1,7 @@
 # MacSSH
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `MacSSH` 是一款专为 macOS 精心打造的原生现代 **SSH、SFTP 与本地终端客户端**。
