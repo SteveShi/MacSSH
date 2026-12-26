@@ -1,3 +1,15 @@
+## [2.5.5] - 2026-12-27
+
+### Fixed
+- **Real-Time Monitor & Surface Lifecycle Across Mode Switches**: Unified the remote detail view in `ContentView` via `AppModel.resolvedRemoteConnection`, added token-set mount tracking (`SessionTab` / `TerminalMountTracker`), and added generation-matched `TaskHolder` cleanup so stale SwiftUI `onDisappear` callbacks preserve active system monitoring and visible terminal occlusion state across Local Shell and Remote SSH transitions. Added static invariant `INV-12` and persistence-isolated lifecycle integration tests.
+
+---
+
+### Chinese
+### 修复
+- **侧边栏模式切换与实时监控生命周期**：归并 `ContentView` 远程详情分支（`AppModel.resolvedRemoteConnection`），引入令牌集合挂载追踪（`SessionTab` / `TerminalMountTracker`）与 `TaskHolder` 代际匹配清理，消除本地终端切远程 SSH 引发的 `onDisappear` 乱序覆盖、首台主机监控停摆及终端表面遮挡态失步；新增 `INV-12` 静态门禁与持久化隔离集成测试。
+
+---
 ## [2.5.4] - 2026-12-25
 
 ### Changed

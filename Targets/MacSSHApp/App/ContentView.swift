@@ -23,7 +23,7 @@ struct ContentView: View {
     var body: some View {
         splitView
         .frame(minWidth: WindowFrameStore.minWindowWidth, minHeight: WindowFrameStore.minWindowHeight)
-        .background(WindowAccessor(settings: settings))
+        .background(WindowAccessor(settings: settings, isPersistenceEnabled: model.isPersistenceEnabled))
         .sheet(isPresented: $model.showingWhatsNew) {
             WhatsNewSheetView()
         }
@@ -72,23 +72,14 @@ struct ContentView: View {
                 Text(String(localized: "An external link requested an SSH connection."))
             }
         }
-        .onChange(of: model.sidebarSelection) { oldValue, newValue in
+        .onChange(of: model.sidebarSelection) { _, newValue in
             triggerInputSourceSwitch()
-            if oldValue != newValue, case .connection(let oldId) = oldValue {
-                let oldTab = model.openTabs.first(where: { $0.connection.id == oldId })
-                oldTab?.cachedSurface?.setOccluded(true)
-                oldTab?.splitSurface?.setOccluded(true)
-            }
             switch newValue {
             case .localTab(let id):
                 if sidebarTab != .local { sidebarTab = .local }
                 model.localTabs.first(where: { $0.id == id })?.programStatusStore.acknowledgeDoneStatuses()
-            case .connection(let id):
+            case .connection:
                 if sidebarTab != .remote { sidebarTab = .remote }
-                let openTab = model.openTabs.first(where: { $0.connection.id == id })
-                openTab?.cachedSurface?.setOccluded(false)
-                openTab?.splitSurface?.setOccluded(false)
-                openTab?.programStatusStore.acknowledgeDoneStatuses()
             case nil:
                 break
             }
@@ -100,42 +91,7 @@ struct ContentView: View {
             triggerInputSourceSwitch()
         }
         .onChange(of: sidebarTab) { _, newTab in
-            model.searchText = ""
-            switch newTab {
-            case .local:
-                let needsLocalSelection: Bool
-                switch model.sidebarSelection {
-                case .connection, nil:
-                    needsLocalSelection = true
-                case .localTab:
-                    needsLocalSelection = false
-                }
-                if needsLocalSelection {
-                    if let first = model.localTabs.first {
-                        model.sidebarSelection = .localTab(first.id)
-                    } else {
-                        model.sidebarSelection = nil
-                    }
-                }
-            case .remote:
-                let needsRemoteSelection: Bool
-                switch model.sidebarSelection {
-                case .localTab, nil:
-                    needsRemoteSelection = true
-                case .connection:
-                    needsRemoteSelection = false
-                }
-                if needsRemoteSelection {
-                    if let activeRemoteID = model.selectedTab?.connection.id,
-                       model.connections.contains(where: { $0.id == activeRemoteID }) {
-                        model.sidebarSelection = .connection(activeRemoteID)
-                    } else if let first = model.connections.first {
-                        model.sidebarSelection = .connection(first.id)
-                    } else {
-                        model.sidebarSelection = nil
-                    }
-                }
-            }
+            syncSidebarSelection(for: newTab)
         }
         .onAppear {
             if model.localTabs.isEmpty {
@@ -145,12 +101,12 @@ struct ContentView: View {
                 }
             }
             if model.sidebarSelection == nil {
-                if sidebarTab == .remote, let firstConn = model.connections.first {
-                    model.sidebarSelection = .connection(firstConn.id)
+                if sidebarTab == .remote, let resolved = model.resolvedRemoteConnection {
+                    model.sidebarSelection = .connection(resolved.id)
                 } else if let firstLocal = model.localTabs.first {
                     model.sidebarSelection = .localTab(firstLocal.id)
-                } else if let firstConn = model.connections.first {
-                    model.sidebarSelection = .connection(firstConn.id)
+                } else if let resolved = model.resolvedRemoteConnection {
+                    model.sidebarSelection = .connection(resolved.id)
                 }
             }
             // Synchronize sidebarTab with the restored selection on initial launch.
@@ -177,6 +133,53 @@ struct ContentView: View {
         }
         .onChange(of: settings.defaultInputSourceID) { _, _ in
             triggerInputSourceSwitch()
+        }
+    }
+
+    private var sidebarTabBinding: Binding<SidebarTab> {
+        Binding(
+            get: { sidebarTab },
+            set: { newValue in
+                guard sidebarTab != newValue else { return }
+                sidebarTab = newValue
+                syncSidebarSelection(for: newValue)
+            }
+        )
+    }
+
+    private func syncSidebarSelection(for mode: SidebarTab) {
+        model.searchText = ""
+        switch mode {
+        case .local:
+            let needsLocalSelection: Bool
+            switch model.sidebarSelection {
+            case .connection, nil:
+                needsLocalSelection = true
+            case .localTab:
+                needsLocalSelection = false
+            }
+            if needsLocalSelection {
+                if let first = model.localTabs.first {
+                    model.sidebarSelection = .localTab(first.id)
+                } else {
+                    model.sidebarSelection = nil
+                }
+            }
+        case .remote:
+            let needsRemoteSelection: Bool
+            switch model.sidebarSelection {
+            case .localTab, nil:
+                needsRemoteSelection = true
+            case .connection:
+                needsRemoteSelection = false
+            }
+            if needsRemoteSelection {
+                if let resolved = model.resolvedRemoteConnection {
+                    model.sidebarSelection = .connection(resolved.id)
+                } else {
+                    model.sidebarSelection = nil
+                }
+            }
         }
     }
 
@@ -243,12 +246,8 @@ struct ContentView: View {
                             onNewTab: { addLocalTab() }
                         )
                     }
-                } else if case .connection(let id) = model.sidebarSelection,
-                          let conn = model.connections.first(where: { $0.id == id }) {
+                } else if let conn = model.resolvedRemoteConnection {
                     let tab = model.tabForConnection(conn)
-                    TerminalView(tab: tab, settings: settings, appModel: model)
-                } else if let firstConn = model.connections.first {
-                    let tab = model.tabForConnection(firstConn)
                     TerminalView(tab: tab, settings: settings, appModel: model)
                 } else {
                     EmptyStateView()
@@ -355,7 +354,7 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 // Pure Icon Switcher (Local / Remote)
                 LiquidGlassIconPicker(
-                    selection: $sidebarTab,
+                    selection: sidebarTabBinding,
                     items: [
                         (.local, "terminal", String(localized: "Local Shell")),
                         (.remote, "desktopcomputer", String(localized: "Remote SSH"))
@@ -815,15 +814,18 @@ struct WindowFramePersistenceGate {
 
 private struct WindowAccessor: NSViewRepresentable {
     let settings: AppSettings
+    var isPersistenceEnabled: Bool = true
 
     func makeNSView(context: Context) -> WindowAccessorView {
         let view = WindowAccessorView()
         view.settings = settings
+        view.isPersistenceEnabled = isPersistenceEnabled
         return view
     }
 
     func updateNSView(_ nsView: WindowAccessorView, context: Context) {
         nsView.settings = settings
+        nsView.isPersistenceEnabled = isPersistenceEnabled
         nsView.applyAppearance()
     }
 }
@@ -851,6 +853,7 @@ private final class WindowAccessorView: NSView {
     private weak var configuredWindow: NSWindow?
     private var gate = WindowFramePersistenceGate()
     var settings: AppSettings?
+    var isPersistenceEnabled: Bool = true
 
     func applyAppearance() {
         guard let window else { return }
@@ -872,7 +875,9 @@ private final class WindowAccessorView: NSView {
         NotificationCenter.default.removeObserver(self)
         configuredWindow = window
 
-        Self.purgeLegacySwiftUIWindowFrameKeys()
+        if isPersistenceEnabled {
+            Self.purgeLegacySwiftUIWindowFrameKeys()
+        }
 
         // 1. Snapshot the saved frame BEFORE any window style mutation or observer registration.
         gate.beginRestoration(savedFrame: Self.loadValidatedSavedFrame(for: window))
@@ -1059,6 +1064,7 @@ private final class WindowAccessorView: NSView {
     }
 
     private func persistFrameUnchecked(of window: NSWindow) {
+        guard isPersistenceEnabled else { return }
         guard window.isVisible, !window.isMiniaturized else { return }
         guard !window.styleMask.contains(.fullScreen) else { return }
 

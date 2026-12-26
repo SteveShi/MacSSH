@@ -34,6 +34,7 @@ final class AppModel {
     private var isRestoring: Bool = true
     private var lastLocalHistorySaveTime: Date = .distantPast
     @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored let isPersistenceEnabled: Bool
     @ObservationIgnored private nonisolated(unsafe) var appearanceObserver: NSObjectProtocol?
 
     var connections: [SSHConnection]
@@ -82,6 +83,19 @@ final class AppModel {
         return openTabs.first { $0.connection.id == id }
     }
 
+    @MainActor
+    var resolvedRemoteConnection: SSHConnection? {
+        if case .connection(let id) = sidebarSelection,
+           let selected = connections.first(where: { $0.id == id }) {
+            return selected
+        }
+        if let activeID = selectedTab?.connection.id,
+           let active = connections.first(where: { $0.id == activeID }) {
+            return active
+        }
+        return connections.first
+    }
+
     // Snippets
     var snippets: [Snippet] = []
 
@@ -102,12 +116,16 @@ final class AppModel {
         } else {
             snippets.append(snippet)
         }
-        SnippetStore.save(snippets)
+        if isPersistenceEnabled {
+            SnippetStore.save(snippets)
+        }
     }
 
     func removeSnippet(_ id: UUID) {
         snippets.removeAll { $0.id == id }
-        SnippetStore.save(snippets)
+        if isPersistenceEnabled {
+            SnippetStore.save(snippets)
+        }
     }
 
     private enum TabKeys {
@@ -116,9 +134,30 @@ final class AppModel {
         static let selectedLocalTabID = "selectedLocalTabID"
     }
 
-    init(settings: AppSettings = AppSettings()) {
+    init(settings: AppSettings = AppSettings(), restorePersistedState: Bool = true) {
         self.settings = settings
+        self.isPersistenceEnabled = restorePersistedState
         isRestoring = true
+        guard restorePersistedState else {
+            connections = []
+            snippets = []
+            var config = GhosttySurfaceConfiguration()
+            config.fontSize = Float(settings.fontSize)
+            config.environmentVariables = LocalShellEnvironment.make()
+            config.workingDirectory = NSHomeDirectory()
+            let surface = GhosttySurfaceView(config: config)
+            let localTab = LocalTerminalTab(
+                id: UUID(),
+                name: "Terminal 1",
+                surfaceView: surface,
+                isDaemonBacked: false,
+                settings: settings
+            )
+            localTabs = [localTab]
+            sidebarSelection = .localTab(localTab.id)
+            isRestoring = false
+            return
+        }
         let stored = ConnectionsStore.load()
         if stored.isEmpty {
             let seed = SSHConnection(name: "Example", host: "example.com", port: 22, username: "root")
@@ -229,7 +268,9 @@ final class AppModel {
             transientTab.cachedSurface = nil
             transientTab.closeSplit()
         }
-        KeychainStore.deletePassword(account: id.uuidString)
+        if isPersistenceEnabled {
+            KeychainStore.deletePassword(account: id.uuidString)
+        }
 
         connections.removeAll { $0.id == id }
         openTabs.removeAll { $0.connection.id == id }
@@ -483,6 +524,7 @@ final class AppModel {
     /// Refreshes the list of background `macsshd` sessions that are not currently attached to an open tab.
     @MainActor
     func refreshDaemonSessions() async {
+        guard isPersistenceEnabled else { return }
         let allSessions = await DaemonClient.shared.listSessions(autostart: false)
         var openKeys = Set<String>()
         for tab in localTabs {
@@ -938,11 +980,13 @@ final class AppModel {
     }
 
     private func persist() {
+        guard isPersistenceEnabled else { return }
         ConnectionsStore.save(connections)
         persistTabs()
     }
 
     func persistTabs() {
+        guard isPersistenceEnabled else { return }
         let defaults = UserDefaults.standard
         if let selected = selectedTab?.connection.id {
             defaults.set(selected.uuidString, forKey: TabKeys.selectedTabConnection)
@@ -970,6 +1014,7 @@ final class AppModel {
     /// Saves the scrollback history for all active local terminal tabs.
     @MainActor
     func saveLocalSessionsHistory(settings: AppSettings = AppSettings(), force: Bool = false) {
+        guard isPersistenceEnabled else { return }
         guard !isRestoring else { return }
         guard settings.restoreLocalTerminalHistory else { return }
         guard !localTabs.isEmpty else { return }
@@ -1034,6 +1079,7 @@ final class AppModel {
 
     @MainActor
     func restoreLocalTabs(settings: AppSettings) {
+        guard isPersistenceEnabled else { return }
         let defaults = UserDefaults.standard
         defer { reconcileRestoredSelection(defaults: defaults) }
 

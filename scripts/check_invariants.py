@@ -360,6 +360,18 @@ def check_settings_didset_reentrancy(errors: list[str]) -> None:
                 )
 
 
+def check_single_terminal_detail_branch(errors: list[str]) -> None:
+    """INV-12: ContentView detail area must instantiate TerminalView and LocalTerminalView once each."""
+    content_path = TARGETS / "MacSSHApp/App/ContentView.swift"
+    code = strip_swift_comments(content_path.read_text(encoding="utf-8"))
+    for view_name in ("TerminalView", "LocalTerminalView"):
+        count = len(re.findall(rf"\b{view_name}\s*\(", code))
+        if count != 1:
+            errors.append(
+                f"INV-12: ContentView.swift must instantiate {view_name}(...) exactly once (found {count})"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     checks = [
@@ -374,6 +386,7 @@ def main() -> int:
         check_test_userdefaults_isolation,
         check_swiftui_view_stable_ids,
         check_settings_didset_reentrancy,
+        check_single_terminal_detail_branch,
     ]
     for check in checks:
         check(errors)

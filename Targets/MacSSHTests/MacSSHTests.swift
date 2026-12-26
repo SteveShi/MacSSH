@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import SwiftUI
 import Testing
 import MactermKit
 @testable import MacSSH
@@ -1160,5 +1161,173 @@ struct MacSSHTests {
                 try verifyTrailingActionsAlignment("REOPENED_REMOTE", window: win2)
             }
         }
+    }
+
+    @Test("Switching ContentView from Local to Remote keeps first host monitoring visible")
+    @MainActor
+    func testContentViewLocalToRemoteSwitchKeepsFirstHostMonitoringVisible() async throws {
+        let standardDefaults = UserDefaults.standard
+        let trackedKeys = [
+            WindowFrameStore.frameKey,
+            "showRemoteInspector",
+            "sidebarTab",
+            "selectedTabConnection",
+            "localTabs",
+            "selectedLocalTabID",
+            "lastSeenWhatsNewVersion"
+        ]
+        let savedValues = Dictionary(uniqueKeysWithValues: trackedKeys.map { ($0, standardDefaults.object(forKey: $0)) })
+        let savedStandardSelectedConn = standardDefaults.string(forKey: "selectedTabConnection")
+        let savedStandardSidebarTab = standardDefaults.string(forKey: "sidebarTab")
+        let savedStandardWindowFrame = standardDefaults.string(forKey: WindowFrameStore.frameKey)
+        let originalShared = AppModel.shared
+        defer {
+            for (key, value) in savedValues {
+                if let value {
+                    standardDefaults.set(value, forKey: key)
+                } else {
+                    standardDefaults.removeObject(forKey: key)
+                }
+            }
+            AppModel.shared = originalShared
+        }
+
+        let suiteName = "com.steveshi.macssh.tests.\(UUID().uuidString)"
+        let isolatedDefaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+        isolatedDefaults.set("2.5.0", forKey: "lastSeenWhatsNewVersion")
+        isolatedDefaults.set("local", forKey: "sidebarTab")
+
+        let settings = AppSettings()
+        let model = AppModel(settings: settings, restorePersistedState: false)
+        #expect(model.isPersistenceEnabled == false)
+        let connA = SSHConnection(name: "HostA", host: "10.10.0.1", port: 22, username: "root")
+        let connB = SSHConnection(name: "HostB", host: "10.10.0.2", port: 22, username: "root")
+        model.connections = [connA, connB]
+        model.openTabs = []
+        model.selectedTabID = nil
+
+        let localTab = try #require(model.localTabs.first)
+        model.sidebarSelection = .localTab(localTab.id)
+
+        let rootView = ContentView(model: model, settings: settings)
+            .defaultAppStorage(isolatedDefaults)
+        let hostView = NSHostingView(rootView: rootView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier("TestMonitoringLifecycleWindow")
+        window.contentView = hostView
+        window.orderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+            for tab in model.localTabs {
+                tab.closeSplit(killDaemonSession: false)
+                tab.surfaceView.tearDown()
+            }
+        }
+
+        try await Task.sleep(for: .milliseconds(200))
+
+        // Switch from Local to Remote inside isolatedDefaults while sidebarSelection still points to the local tab.
+        isolatedDefaults.set("remote", forKey: "sidebarTab")
+        try await Task.sleep(for: .milliseconds(250))
+
+        let tabA = model.tabForConnection(connA)
+        #expect(model.sidebarSelection == .connection(connA.id))
+        #expect(tabA.terminalModel.isMonitoringVisible == true)
+        #expect(tabA.isMounted == true)
+
+        // Open non-first host connB, cycle Remote -> Local -> Remote, and verify connB stays active without flashing connA.
+        model.openConnection(connB, autoConnect: false)
+        #expect(standardDefaults.string(forKey: "selectedTabConnection") == savedStandardSelectedConn)
+        #expect(standardDefaults.string(forKey: "sidebarTab") == savedStandardSidebarTab)
+        #expect(standardDefaults.string(forKey: WindowFrameStore.frameKey) == savedStandardWindowFrame)
+        try await Task.sleep(for: .milliseconds(200))
+        let tabB = model.tabForConnection(connB)
+        #expect(model.sidebarSelection == .connection(connB.id))
+        #expect(tabB.terminalModel.isMonitoringVisible == true)
+        #expect(tabA.terminalModel.isMonitoringVisible == false)
+
+        isolatedDefaults.set("local", forKey: "sidebarTab")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(tabB.terminalModel.isMonitoringVisible == false)
+
+        isolatedDefaults.set("remote", forKey: "sidebarTab")
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(model.sidebarSelection == .connection(connB.id))
+        #expect(tabB.terminalModel.isMonitoringVisible == true)
+        #expect(tabA.terminalModel.isMonitoringVisible == false)
+
+        // Confirm host process UserDefaults remained untouched throughout the test.
+        #expect(standardDefaults.string(forKey: "selectedTabConnection") == savedStandardSelectedConn)
+        #expect(standardDefaults.string(forKey: "sidebarTab") == savedStandardSidebarTab)
+        #expect(standardDefaults.string(forKey: WindowFrameStore.frameKey) == savedStandardWindowFrame)
+    }
+
+    @Test("Overlapping TerminalView mounts ignore stale out-of-order disappear events")
+    @MainActor
+    func testOverlappingTerminalMountsDoNotDisableMonitoringOnStaleDisappear() {
+        let conn = SSHConnection(name: "OverlapHost", host: "10.10.0.9", port: 22, username: "root")
+        let tab = SessionTab(connection: conn)
+        let tokenA = UUID()
+        let tokenB = UUID()
+
+        tab.activateMount(tokenA)
+        #expect(tab.isMounted == true)
+        #expect(tab.terminalModel.isMonitoringVisible == true)
+
+        tab.activateMount(tokenB)
+        #expect(tab.activeMountTokens.count == 2)
+
+        // Stale view A disappears after view B already mounted.
+        tab.deactivateMount(tokenA)
+        #expect(tab.isMounted == true)
+        #expect(tab.terminalModel.isMonitoringVisible == true)
+
+        // Last live view B disappears.
+        tab.deactivateMount(tokenB)
+        #expect(tab.isMounted == false)
+        #expect(tab.terminalModel.isMonitoringVisible == false)
+    }
+
+    @Test("TaskHolder clears finished matching generation without erasing replacement task")
+    func testTaskHolderGenerationSafeCleanup() async {
+        let holder = TaskHolder()
+        let idA = UUID()
+        let taskA = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(5))
+        }
+        holder.set(id: idA, task: taskA)
+        #expect(holder.task != nil)
+
+        // Matching completion clears the handle.
+        holder.clear(ifMatching: idA)
+        #expect(holder.task == nil)
+
+        // Replacing task A with task B cancels A and prevents stale clear(ifMatching: idA) from clearing B.
+        let idA2 = UUID()
+        let taskA2 = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(5))
+        }
+        holder.set(id: idA2, task: taskA2)
+
+        let idB = UUID()
+        let taskB = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(5))
+        }
+        holder.set(id: idB, task: taskB)
+        #expect(taskA2.isCancelled == true)
+
+        holder.clear(ifMatching: idA2)
+        #expect(holder.task != nil)
+
+        holder.clear(ifMatching: idB)
+        #expect(holder.task == nil)
+        taskB.cancel()
     }
 }

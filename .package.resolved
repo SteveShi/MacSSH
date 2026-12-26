@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/SSH2Kit.git",
       "state" : {
-        "revision" : "09e0ce26a1c031a64223a626cff526a11e958825",
-        "version" : "1.3.34"
+        "revision" : "2c88a0202def4462cd6220f412e35f1bcb43f13e",
+        "version" : "1.3.38"
       }
     }
   ],

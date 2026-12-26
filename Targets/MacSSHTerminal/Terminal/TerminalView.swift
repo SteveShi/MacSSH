@@ -2,10 +2,30 @@ import SwiftUI
 import AppKit
 import MactermKit
 
+@MainActor
+final class TerminalMountTracker {
+    let token = UUID()
+    private weak var mountedTab: SessionTab?
+
+    func attach(to tab: SessionTab) {
+        if mountedTab !== tab {
+            mountedTab?.deactivateMount(token)
+            mountedTab = tab
+        }
+        tab.activateMount(token)
+    }
+
+    func detach() {
+        mountedTab?.deactivateMount(token)
+        mountedTab = nil
+    }
+}
+
 struct TerminalView: View {
     let tab: SessionTab
     let settings: AppSettings
     @Bindable var appModel: AppModel
+    @State private var mountTracker = TerminalMountTracker()
 
     private var model: TerminalSessionViewModel {
         tab.terminalModel
@@ -56,16 +76,13 @@ struct TerminalView: View {
         }
         .background(ThemeColors.terminalBackground(isDark: settings.isDarkMode))
         .onAppear {
-            Self.activateTab(tab)
+            mountTracker.attach(to: tab)
         }
         .onDisappear {
-            Self.deactivateTab(tab)
+            mountTracker.detach()
         }
-        .onChange(of: tab.id) { oldTabID, _ in
-            if let oldTab = appModel.sessionTab(withID: oldTabID) {
-                Self.deactivateTab(oldTab)
-            }
-            Self.activateTab(tab)
+        .onChange(of: tab.id) { _, _ in
+            mountTracker.attach(to: tab)
         }
         .onChange(of: model.hostKeyVerifiedToken) { _, newToken in
             guard newToken != nil else { return }
@@ -204,17 +221,14 @@ struct TerminalView: View {
 
     // MARK: - Actions
 
-    static func activateTab(_ targetTab: SessionTab) {
-        targetTab.cachedSurface?.setOccluded(false)
-        targetTab.splitSurface?.setOccluded(false)
-        targetTab.programStatusStore.acknowledgeDoneStatuses()
-        targetTab.terminalModel.setMonitoringVisible(true)
+    static let defaultMountToken = UUID()
+
+    static func activateTab(_ targetTab: SessionTab, token: UUID = defaultMountToken) {
+        targetTab.activateMount(token)
     }
 
-    static func deactivateTab(_ targetTab: SessionTab) {
-        targetTab.cachedSurface?.setOccluded(true)
-        targetTab.splitSurface?.setOccluded(true)
-        targetTab.terminalModel.setMonitoringVisible(false)
+    static func deactivateTab(_ targetTab: SessionTab, token: UUID = defaultMountToken) {
+        targetTab.deactivateMount(token)
     }
 
     private func startConnection(forceReconnect: Bool = false) {

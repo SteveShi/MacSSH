@@ -387,9 +387,14 @@ final class TerminalSessionViewModel {
     }
 
     func startMonitoring() {
-        monitorTaskHolder.cancel()
-        guard isMonitoringVisible, status == .connected else { return }
-        monitorTaskHolder.task = Task { [weak self] in
+        guard isMonitoringVisible, status == .connected else {
+            monitorTaskHolder.cancel()
+            return
+        }
+        let taskID = UUID()
+        let holder = monitorTaskHolder
+        holder.set(id: taskID, task: Task { [weak self] in
+            defer { holder.clear(ifMatching: taskID) }
             var consecutiveFailures = 0
 
             while !Task.isCancelled {
@@ -436,7 +441,7 @@ final class TerminalSessionViewModel {
                     break
                 }
             }
-        }
+        })
     }
 
     func forceRefreshMetrics() {
@@ -896,6 +901,7 @@ final class TerminalSessionViewModel {
 final class TaskHolder: @unchecked Sendable {
     private let lock = NSLock()
     private var _task: Task<Void, Never>?
+    private var _taskID: UUID?
     
     var task: Task<Void, Never>? {
         get {
@@ -906,14 +912,34 @@ final class TaskHolder: @unchecked Sendable {
         set {
             lock.lock()
             defer { lock.unlock() }
+            _taskID = nil
             _task = newValue
         }
+    }
+
+    func set(id: UUID, task newTask: Task<Void, Never>) {
+        lock.lock()
+        let previous = _task
+        _taskID = id
+        _task = newTask
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func clear(ifMatching id: UUID) {
+        lock.lock()
+        if _taskID == id {
+            _task = nil
+            _taskID = nil
+        }
+        lock.unlock()
     }
     
     func cancel() {
         lock.lock()
         let t = _task
         _task = nil
+        _taskID = nil
         lock.unlock()
         t?.cancel()
     }

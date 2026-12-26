@@ -43,6 +43,30 @@ final class SessionTab: Identifiable {
     /// Connection timestamp for terminal duration tracking.
     var connectedAt: Date = Date()
 
+    /// Tracks active SwiftUI view mounts so overlapping branch/window teardowns
+    /// cannot deactivate a live tab's monitoring or surface occlusion state.
+    private(set) var activeMountTokens: Set<UUID> = []
+
+    var isMounted: Bool {
+        !activeMountTokens.isEmpty
+    }
+
+    func activateMount(_ token: UUID) {
+        activeMountTokens.insert(token)
+        cachedSurface?.setOccluded(false)
+        splitSurface?.setOccluded(false)
+        programStatusStore.acknowledgeDoneStatuses()
+        terminalModel.setMonitoringVisible(true)
+    }
+
+    func deactivateMount(_ token: UUID) {
+        activeMountTokens.remove(token)
+        guard activeMountTokens.isEmpty else { return }
+        cachedSurface?.setOccluded(true)
+        splitSurface?.setOccluded(true)
+        terminalModel.setMonitoringVisible(false)
+    }
+
     /// Whether the remote child process (ssh/expect) has exited.
     var isProcessExited: Bool = false
 
@@ -118,6 +142,7 @@ final class SessionTab: Identifiable {
         )
         setupMenuBuilder(for: surface, sshTab: self)
         configureSurfaceEvents(for: surface, isSplitSurface: true)
+        surface.setOccluded(!self.isMounted)
 
         self.splitSurface = surface
         self.splitDirection = direction

@@ -222,6 +222,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         )
         
         if let tab = self.tab {
+            surface.setOccluded(!tab.isMounted)
             tab.configureSurfaceEvents(for: surface, isSplitSurface: false)
             setupMenuBuilder(for: surface, sshTab: tab, localTab: nil)
         }
