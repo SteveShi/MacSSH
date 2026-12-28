@@ -139,7 +139,7 @@ private struct SettingsDetailContainer: View {
             case .appearance:
                 AppearanceSettingsPane(settings: settings, activeThemeTarget: $activeThemeTarget)
             case .terminal:
-                TerminalSettingsPane(settings: settings)
+                TerminalSettingsPane(settings: settings, model: model)
             case .sftp:
                 SFTPSettingsPane(settings: settings)
             case .data:

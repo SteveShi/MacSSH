@@ -570,6 +570,74 @@ public enum UnixSocketWire {
         return response
     }
 
+    public static func shutdownDaemonIfRunning(knownPID: Int32? = nil, timeoutSeconds: TimeInterval = 3.0) throws {
+        let pid: Int32
+        if let knownPID {
+            pid = knownPID
+        } else {
+            guard let response = try? sendOneShotRequest(.ping, autostart: false),
+                  case .pong(_, let resolvedPID, _, _) = response else {
+                return
+            }
+            pid = resolvedPID
+        }
+
+        _ = try? sendOneShotRequest(.shutdown, autostart: false)
+
+        let start = Date()
+        let gracefulDeadline = start.addingTimeInterval(0.6)
+        let termDeadline = start.addingTimeInterval(timeoutSeconds)
+
+        func isExited() throws -> Bool {
+            let procGone = Darwin.kill(pid, 0) != 0 && errno == ESRCH
+            guard procGone else { return false }
+            if let fd = try tryConnectOnce() {
+                Darwin.close(fd)
+                return false
+            }
+            return true
+        }
+
+        func isVerifiedMacSSHD() -> Bool {
+            if let execPath = DaemonPaths.processExecutablePath(pid: pid),
+               URL(fileURLWithPath: execPath).lastPathComponent == "macsshd" {
+                return true
+            }
+            return DaemonPaths.processName(pid: pid) == "macsshd"
+        }
+
+        while Date() < gracefulDeadline {
+            if try isExited() { return }
+            usleep(50_000)
+        }
+
+        if try isExited() { return }
+        guard isVerifiedMacSSHD() else { return }
+        _ = Darwin.kill(pid, SIGTERM)
+
+        while Date() < termDeadline {
+            if try isExited() { return }
+            guard isVerifiedMacSSHD() else { return }
+            usleep(50_000)
+        }
+
+        if try isExited() { return }
+        guard isVerifiedMacSSHD() else { return }
+        _ = Darwin.kill(pid, SIGKILL)
+
+        let killDeadline = Date().addingTimeInterval(1.0)
+        while Date() < killDeadline {
+            if try isExited() { return }
+            usleep(50_000)
+        }
+
+        if try isExited() { return }
+        throw DaemonWireError.daemonError(
+            code: "SHUTDOWN_TIMEOUT",
+            message: "Timed out waiting for macsshd (PID \(pid)) to exit."
+        )
+    }
+
     private static func tryConnectOnce() throws -> Int32? {
         let path = DaemonPaths.socketPath
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)

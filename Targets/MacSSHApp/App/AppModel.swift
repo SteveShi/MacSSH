@@ -50,6 +50,7 @@ final class AppModel {
     var selectedTabID: SessionTab.ID?
     var reconnectRequests: [SSHConnection.ID: UUID] = [:]
     var showingWhatsNew: Bool = false
+    var daemonNeedsRestart: Bool = false
     /// External `macssh://connect?...` request awaiting explicit user confirmation.
     var pendingExternalURLConnection: SSHConnection?
 
@@ -519,6 +520,39 @@ final class AppModel {
         var n = 1
         while usedNumbers.contains(n) { n += 1 }
         return n
+    }
+
+    @MainActor
+    func checkDaemonStatusOnLaunch() async {
+        let status = await DaemonClient.shared.status()
+        daemonNeedsRestart = (status?.isBinaryMismatched == true)
+        if status?.isBinaryMismatched == true {
+            ToastManager.shared.show(
+                String(localized: "Background terminal daemon (macsshd) is outdated"),
+                message: String(localized: "Restart macsshd in Settings → Terminal to apply updates and permissions."),
+                preset: .warning,
+                duration: 6.0
+            )
+        }
+    }
+
+    @MainActor
+    func restartDaemon(settings: AppSettings) async -> Result<DaemonStatus, Error> {
+        saveLocalSessionsHistory(settings: settings, force: true)
+        do {
+            let status = try await DaemonClient.shared.restartDaemon()
+            daemonNeedsRestart = status.isBinaryMismatched
+            for tab in localTabs where tab.isDaemonBacked {
+                if tab.isSplit && tab.isSplitDaemonBacked {
+                    tab.closeSplit(killDaemonSession: false)
+                }
+                tab.restart()
+            }
+            await refreshDaemonSessions()
+            return .success(status)
+        } catch {
+            return .failure(error)
+        }
     }
 
     /// Refreshes the list of background `macsshd` sessions that are not currently attached to an open tab.

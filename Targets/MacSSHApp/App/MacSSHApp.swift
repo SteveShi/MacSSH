@@ -6,6 +6,7 @@ struct MacSSHApp: App {
     @StateObject private var updater = Updater()
     @State private var model: AppModel
     @State private var settings: AppSettings
+    @State private var hasCheckedDaemonOnLaunch = false
 
     init() {
         // Ensure Ghostty is initialized on the main thread BEFORE any surfaces are created
@@ -55,6 +56,12 @@ struct MacSSHApp: App {
                         }
                     }
                     NotificationService.shared.requestAuthorizationIfNeeded()
+                    if !hasCheckedDaemonOnLaunch {
+                        hasCheckedDaemonOnLaunch = true
+                        Task {
+                            await model.checkDaemonStatusOnLaunch()
+                        }
+                    }
                 }
                 .onOpenURL { url in
                     model.handleURL(url)

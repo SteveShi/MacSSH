@@ -15,6 +15,31 @@ public enum CLISymlinkError: LocalizedError, Sendable {
     }
 }
 
+public struct DaemonStatus: Sendable, Equatable {
+    public let protocolVersion: UInt32
+    public let pid: Int32
+    public let activeSessionCount: Int
+    public let runningExecutablePath: String?
+    public let expectedExecutablePath: String?
+    public let isBinaryMismatched: Bool
+
+    public init(
+        protocolVersion: UInt32,
+        pid: Int32,
+        activeSessionCount: Int,
+        runningExecutablePath: String?,
+        expectedExecutablePath: String?,
+        isBinaryMismatched: Bool
+    ) {
+        self.protocolVersion = protocolVersion
+        self.pid = pid
+        self.activeSessionCount = activeSessionCount
+        self.runningExecutablePath = runningExecutablePath
+        self.expectedExecutablePath = expectedExecutablePath
+        self.isBinaryMismatched = isBinaryMismatched
+    }
+}
+
 @MainActor
 public final class DaemonClient {
     public static let shared = DaemonClient()
@@ -34,16 +59,66 @@ public final class DaemonClient {
         }
     }
 
-    /// Pings `macsshd` without autostarting it. Returns `(pid, activeSessionCount)` if running.
-    public func ping() async -> (pid: Int32, activeSessionCount: Int)? {
+    nonisolated private static func buildStatus(from response: DaemonControlResponse) -> DaemonStatus? {
+        guard case .pong(let version, let pid, let count, let reportedIdentity) = response else {
+            return nil
+        }
+        let expectedPath = DaemonPaths.resolveExecutable(named: "macsshd").map { DaemonPaths.canonicalPath($0) }
+        let expectedIdentity = expectedPath.flatMap { DaemonPaths.binaryIdentity(atPath: $0) }
+        let runningProcessPath = DaemonPaths.processExecutablePath(pid: pid)
+        let runningPath = reportedIdentity?.executablePath ?? runningProcessPath
+        let mismatched = DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: reportedIdentity,
+            expectedIdentity: expectedIdentity,
+            runningProcessPath: runningProcessPath,
+            expectedExecutablePath: expectedPath
+        )
+        return DaemonStatus(
+            protocolVersion: version,
+            pid: pid,
+            activeSessionCount: count,
+            runningExecutablePath: runningPath,
+            expectedExecutablePath: expectedPath,
+            isBinaryMismatched: mismatched
+        )
+    }
+
+    /// Queries `macsshd` status and binary mismatch state without autostarting it.
+    public func status() async -> DaemonStatus? {
         await runBlocking {
             guard let response = try? UnixSocketWire.sendOneShotRequest(.ping, autostart: false) else {
                 return nil
             }
-            if case .pong(_, let pid, let count) = response {
-                return (pid, count)
+            return Self.buildStatus(from: response)
+        }
+    }
+
+    /// Pings `macsshd` without autostarting it. Returns `(pid, activeSessionCount)` if running.
+    public func ping() async -> (pid: Int32, activeSessionCount: Int)? {
+        guard let currentStatus = await status() else { return nil }
+        return (currentStatus.pid, currentStatus.activeSessionCount)
+    }
+
+    /// Stops any running `macsshd` instance, starts a fresh one, and returns its updated status.
+    public func restartDaemon() async throws -> DaemonStatus {
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    var currentPID: Int32?
+                    if let pingResponse = try? UnixSocketWire.sendOneShotRequest(.ping, autostart: false),
+                       case .pong(_, let pid, _, _) = pingResponse {
+                        currentPID = pid
+                    }
+                    try UnixSocketWire.shutdownDaemonIfRunning(knownPID: currentPID)
+                    let freshResponse = try UnixSocketWire.sendOneShotRequest(.ping, autostart: true)
+                    guard let freshStatus = Self.buildStatus(from: freshResponse) else {
+                        throw DaemonWireError.invalidFrame
+                    }
+                    continuation.resume(returning: freshStatus)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
-            return nil
         }
     }
 

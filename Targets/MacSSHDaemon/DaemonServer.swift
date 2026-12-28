@@ -12,6 +12,7 @@ import MacSSHDaemonShared
 final class DaemonServer: @unchecked Sendable {
     let registry: SessionRegistry
     let captureQueue = DispatchQueue(label: "com.steveshi.macsshd.capture", qos: .utility)
+    let binaryIdentity: DaemonBinaryIdentity?
 
     private var lockFD: Int32 = -1
     private var serverFDBox: ManagedFD?
@@ -23,6 +24,7 @@ final class DaemonServer: @unchecked Sendable {
     private(set) var authToken: String = ""
 
     init() {
+        self.binaryIdentity = DaemonPaths.currentBinaryIdentity()
         self.registry = SessionRegistry()
         self.registry.shutdownHandler = { [weak self] in
             self?.stopAndExit()
@@ -725,9 +727,21 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             let pid = ProcessInfo.processInfo.processIdentifier
             let count = registry.sessionCount
             sendResponse(
-                .pong(version: DaemonProtocol.version, pid: pid, activeSessionCount: count),
+                .pong(
+                    version: DaemonProtocol.version,
+                    pid: pid,
+                    activeSessionCount: count,
+                    binaryIdentity: server.binaryIdentity
+                ),
                 closeAfterFlush: attachedSessionKey == nil
             )
+
+        case .shutdown:
+            sendResponse(.ok, closeAfterFlush: true)
+            let daemonServer = server
+            queue.asyncAfter(deadline: .now() + 0.05) {
+                daemonServer.stopAndExit()
+            }
 
         case .openOrAttach(
             let sessionKey,

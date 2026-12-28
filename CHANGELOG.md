@@ -1,3 +1,15 @@
+## [2.5.6] - 2026-12-29
+
+### Added
+- **`macsshd` Binary Mismatch Detection & One-Click Restart**: Added startup binary identity fingerprinting (`DaemonBinaryIdentity`) and graceful `.shutdown` RPC to `macsshd` (with backwards-compatible `.pong` decoding and PID-verified `SIGTERM`/`SIGKILL` fallback for older daemons). MacSSH now warns on launch when the running background daemon differs from the current app bundle, adds a **Restart** button with active-session confirmation and live status/PID indicator in **Settings → Terminal**, and adds `macssh restart-daemon` plus mismatch diagnostics in `macssh status`.
+
+---
+
+### Chinese
+### 新增
+- **`macsshd` 二进制版本不一致检测与一键重启**：为 `macsshd` 增加启动时二进制指纹（`DaemonBinaryIdentity`）与平滑关闭请求（`.shutdown`），并兼容旧版 `.pong` 响应及带进程校验的 `SIGTERM`/`SIGKILL` 兜底退出。应用启动检测到后台守护进程与当前应用包不一致时自动提醒；在「设置 → 终端」状态栏新增 PID 显示、过期警告提示与一键「重启」入口（有活跃会话时弹窗确认，重启前自动保存终端历史并重连当前本地标签页）；CLI 新增 `macssh restart-daemon` 并在 `macssh status` 中标出过期状态。
+
+---
 ## [2.5.5] - 2026-12-27
 
 ### Fixed

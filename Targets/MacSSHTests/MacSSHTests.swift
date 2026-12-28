@@ -1330,4 +1330,200 @@ struct MacSSHTests {
         #expect(holder.task == nil)
         taskB.cancel()
     }
+
+    @Test("DaemonProtocol decodes legacy pong without binaryIdentity and evaluates binary mismatch")
+    func testLegacyPongDecodingAndBinaryMismatchEvaluation() throws {
+        let legacyJSON = Data(#"{"pong":{"version":1,"pid":123,"activeSessionCount":2}}"#.utf8)
+        let decodedLegacy = try UnixSocketWire.decodeControlResponse(legacyJSON)
+        guard case .pong(let version, let pid, let count, let identity) = decodedLegacy else {
+            Issue.record("Expected .pong response")
+            return
+        }
+        #expect(version == 1)
+        #expect(pid == 123)
+        #expect(count == 2)
+        #expect(identity == nil)
+
+        let expected = DaemonBinaryIdentity(
+            executablePath: "/Applications/MacSSH.app/Contents/MacOS/macsshd",
+            fileSize: 4096,
+            modificationTimeSeconds: 1_760_000_000,
+            modificationTimeNanoseconds: 500,
+            inode: 1001,
+            device: 16
+        )
+
+        let pongWithIdentity = DaemonControlResponse.pong(
+            version: 1,
+            pid: 456,
+            activeSessionCount: 1,
+            binaryIdentity: expected
+        )
+        let encoded = try JSONEncoder().encode(pongWithIdentity)
+        let decodedWithIdentity = try UnixSocketWire.decodeControlResponse(encoded)
+        guard case .pong(_, _, _, let decodedIdentity) = decodedWithIdentity else {
+            Issue.record("Expected .pong response with identity")
+            return
+        }
+        #expect(decodedIdentity == expected)
+
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: expected,
+            expectedIdentity: expected,
+            runningProcessPath: expected.executablePath,
+            expectedExecutablePath: expected.executablePath
+        ) == false)
+
+        var changedInode = expected
+        changedInode.inode = 9999
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: changedInode,
+            expectedIdentity: expected,
+            runningProcessPath: expected.executablePath,
+            expectedExecutablePath: expected.executablePath
+        ) == true)
+
+        var changedMtime = expected
+        changedMtime.modificationTimeSeconds += 10
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: changedMtime,
+            expectedIdentity: expected,
+            runningProcessPath: expected.executablePath,
+            expectedExecutablePath: expected.executablePath
+        ) == true)
+
+        var changedPath = expected
+        changedPath.executablePath = "/tmp/other/macsshd"
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: changedPath,
+            expectedIdentity: expected,
+            runningProcessPath: changedPath.executablePath,
+            expectedExecutablePath: expected.executablePath
+        ) == true)
+
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: nil,
+            expectedIdentity: expected,
+            runningProcessPath: expected.executablePath,
+            expectedExecutablePath: expected.executablePath
+        ) == true)
+
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: nil,
+            expectedIdentity: nil,
+            runningProcessPath: "/Applications/MacSSH.app/Contents/MacOS/macsshd",
+            expectedExecutablePath: "/Applications/MacSSH.app/Contents/MacOS/macsshd"
+        ) == false)
+
+        #expect(DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: nil,
+            expectedIdentity: nil,
+            runningProcessPath: "/tmp/old/macsshd",
+            expectedExecutablePath: "/Applications/MacSSH.app/Contents/MacOS/macsshd"
+        ) == true)
+    }
+
+    @Test("Isolated macsshd reports matching binaryIdentity and restarts cleanly via macssh-cli")
+    func testIsolatedDaemonBinaryIdentityStatusAndRestart() throws {
+        let shortTag = String(UUID().uuidString.prefix(8)).lowercased()
+        let baseTmp = URL(fileURLWithPath: "/private/tmp/mssh-rst-\(shortTag)", isDirectory: true)
+        let runDir = baseTmp.appendingPathComponent("run", isDirectory: true)
+        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseTmp) }
+
+        let cliPath = try #require(DaemonPaths.resolveExecutable(named: "macssh-cli"))
+        let daemonPath = try #require(DaemonPaths.resolveExecutable(named: "macsshd"))
+        let expectedIdentity = try #require(DaemonPaths.binaryIdentity(atPath: daemonPath))
+
+        var env = ProcessInfo.processInfo.environment
+        env["MACSSH_RUN_DIR"] = runDir.path
+
+        func runCLI(_ arguments: [String]) throws -> (status: Int32, stdout: String, stderr: String) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cliPath)
+            proc.arguments = arguments
+            proc.environment = env
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+            try proc.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            return (
+                proc.terminationStatus,
+                String(decoding: outData, as: UTF8.self),
+                String(decoding: errData, as: UTF8.self)
+            )
+        }
+
+        let daemonProc = Process()
+        daemonProc.executableURL = URL(fileURLWithPath: daemonPath)
+        daemonProc.environment = env
+        daemonProc.standardOutput = FileHandle.nullDevice
+        daemonProc.standardError = FileHandle.nullDevice
+        try daemonProc.run()
+        let oldPID = daemonProc.processIdentifier
+
+        var restartedPID: Int32?
+        defer {
+            if let pid = restartedPID, DaemonPaths.processName(pid: pid) == "macsshd" {
+                _ = Darwin.kill(pid, SIGTERM)
+                for _ in 0..<20 {
+                    if Darwin.kill(pid, 0) != 0 && errno == ESRCH { break }
+                    usleep(50_000)
+                }
+            }
+            if daemonProc.isRunning {
+                daemonProc.terminate()
+                daemonProc.waitUntilExit()
+            }
+        }
+
+        let sockPath = runDir.appendingPathComponent("macsshd.sock").path
+        var ready = false
+        for _ in 0..<50 {
+            if FileManager.default.fileExists(atPath: sockPath) {
+                ready = true
+                break
+            }
+            usleep(50_000)
+        }
+        #expect(ready == true)
+
+        #expect(DaemonPaths.processExecutablePath(pid: oldPID) == expectedIdentity.executablePath)
+        #expect(DaemonPaths.processName(pid: oldPID) == "macsshd")
+
+        let statusBefore = try runCLI(["status"])
+        #expect(statusBefore.status == 0)
+        #expect(statusBefore.stdout.contains("macsshd: running"))
+        #expect(statusBefore.stdout.contains("PID:              \(oldPID)"))
+        #expect(statusBefore.stdout.contains("Executable:       \(expectedIdentity.executablePath)"))
+        #expect(!statusBefore.stdout.contains("outdated"))
+
+        let restartResult = try runCLI(["restart-daemon"])
+        #expect(restartResult.status == 0)
+        #expect(restartResult.stdout.contains("Restarted macsshd (PID "))
+
+        let prefix = "Restarted macsshd (PID "
+        let startRange = try #require(restartResult.stdout.range(of: prefix))
+        let afterPrefix = restartResult.stdout[startRange.upperBound...]
+        let endIdx = try #require(afterPrefix.firstIndex(of: ")"))
+        let newPID = try #require(Int32(afterPrefix[..<endIdx]))
+        restartedPID = newPID
+
+        #expect(newPID != oldPID)
+        daemonProc.waitUntilExit()
+        #expect(daemonProc.isRunning == false)
+
+        #expect(DaemonPaths.processExecutablePath(pid: newPID) == expectedIdentity.executablePath)
+        #expect(DaemonPaths.processName(pid: newPID) == "macsshd")
+
+        let statusAfter = try runCLI(["status"])
+        #expect(statusAfter.status == 0)
+        #expect(statusAfter.stdout.contains("macsshd: running"))
+        #expect(statusAfter.stdout.contains("PID:              \(newPID)"))
+        #expect(!statusAfter.stdout.contains("outdated"))
+    }
 }

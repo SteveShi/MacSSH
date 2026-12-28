@@ -148,7 +148,7 @@ struct SettingsSearchItem: Identifiable, Hashable {
                 id: "terminal.keepAlive",
                 title: String(localized: "Keep Local Sessions Alive in Background"),
                 category: .terminal,
-                keywords: ["daemon", "macsshd", "background", "detach", "persistent"]
+                keywords: ["daemon", "macsshd", "background", "detach", "persistent", "restart", "permissions", "full disk access"]
             ),
             SettingsSearchItem(
                 id: "terminal.cli",

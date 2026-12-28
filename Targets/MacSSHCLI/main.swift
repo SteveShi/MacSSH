@@ -45,6 +45,8 @@ private enum MacSSHCLI {
                 try runDetach(args: remaining)
             case "status":
                 try runStatus(args: remaining)
+            case "restart-daemon":
+                try runRestartDaemon(args: remaining)
             case "ssh", "connect":
                 try runSSH(args: remaining)
             case "bridge":
@@ -399,15 +401,49 @@ private enum MacSSHCLI {
             return
         }
 
-        guard case .pong(let version, let pid, let activeSessionCount) = response else {
+        guard case .pong(let version, let pid, let activeSessionCount, let binaryIdentity) = response else {
             throw CLIError.executionFailed("Unexpected response from macsshd.")
         }
+
+        let expectedPath = DaemonPaths.resolveExecutable(named: "macsshd").map { DaemonPaths.canonicalPath($0) }
+        let expectedIdentity = expectedPath.flatMap { DaemonPaths.binaryIdentity(atPath: $0) }
+        let runningProcessPath = DaemonPaths.processExecutablePath(pid: pid)
+        let runningPath = binaryIdentity?.executablePath ?? runningProcessPath
+        let isMismatched = DaemonPaths.evaluateBinaryMismatch(
+            reportedIdentity: binaryIdentity,
+            expectedIdentity: expectedIdentity,
+            runningProcessPath: runningProcessPath,
+            expectedExecutablePath: expectedPath
+        )
 
         print("macsshd: running")
         print("  PID:              \(pid)")
         print("  Protocol Version: \(version)")
         print("  Active Sessions:  \(activeSessionCount)")
         print("  Socket Path:      \(DaemonPaths.socketPath)")
+        if let runningPath {
+            print("  Executable:       \(runningPath)")
+        }
+        if isMismatched {
+            print("  Binary Status:    outdated (restart recommended)")
+        }
+    }
+
+    private static func runRestartDaemon(args: [String]) throws {
+        if args.first == "--help" || args.first == "-h" {
+            printUsage()
+            return
+        }
+        guard args.isEmpty else {
+            throw CLIError.invalidUsage("Usage: macssh restart-daemon")
+        }
+
+        try UnixSocketWire.shutdownDaemonIfRunning()
+        let response = try UnixSocketWire.sendOneShotRequest(.ping, autostart: true)
+        guard case .pong(_, let pid, _, _) = response else {
+            throw CLIError.executionFailed("Unexpected response from macsshd.")
+        }
+        print("Restarted macsshd (PID \(pid))")
     }
 
     private static func runSSH(args: [String]) throws {
@@ -833,6 +869,7 @@ private enum MacSSHCLI {
           kill <target>                               Terminate a persistent session
           detach <target>                             Detach any attached client from a session
           status                                      Show macsshd daemon status and active session count
+          restart-daemon                              Stop and restart the macsshd background daemon
           ssh <[user@]host[:port]>                    Open or focus an SSH connection in MacSSH.app
           bridge --session <key> [--name <title>] [--cwd <dir>] [--shell <shell>]
                                                       Run the transparent PTY bridge (used by GhosttySurfaceView)

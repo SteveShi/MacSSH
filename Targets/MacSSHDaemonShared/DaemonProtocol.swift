@@ -96,6 +96,32 @@ public enum DaemonControlRequest: Codable, Sendable {
     case closeSession(target: String, exactMatchOnly: Bool = false)
     case detachSession(target: String, exactMatchOnly: Bool = false)
     case setAttributes(target: String, attributes: [String: String], exactMatchOnly: Bool = false)
+    case shutdown
+}
+
+public struct DaemonBinaryIdentity: Codable, Sendable, Equatable {
+    public var executablePath: String
+    public var fileSize: Int64
+    public var modificationTimeSeconds: Int64
+    public var modificationTimeNanoseconds: Int64
+    public var inode: UInt64
+    public var device: Int32
+
+    public init(
+        executablePath: String,
+        fileSize: Int64,
+        modificationTimeSeconds: Int64,
+        modificationTimeNanoseconds: Int64,
+        inode: UInt64,
+        device: Int32
+    ) {
+        self.executablePath = executablePath
+        self.fileSize = fileSize
+        self.modificationTimeSeconds = modificationTimeSeconds
+        self.modificationTimeNanoseconds = modificationTimeNanoseconds
+        self.inode = inode
+        self.device = device
+    }
 }
 
 public struct DaemonRequest: Codable, Sendable {
@@ -109,7 +135,7 @@ public struct DaemonRequest: Codable, Sendable {
 }
 
 public enum DaemonControlResponse: Codable, Sendable {
-    case pong(version: UInt32, pid: Int32, activeSessionCount: Int)
+    case pong(version: UInt32, pid: Int32, activeSessionCount: Int, binaryIdentity: DaemonBinaryIdentity? = nil)
     case openedOrAttached(summary: DaemonSessionSummary, replayData: Data)
     case sessionList([DaemonSessionSummary])
     case captured(summary: DaemonSessionSummary, text: String)
@@ -234,6 +260,73 @@ public enum DaemonPaths {
             return standardAppPath
         }
         return nil
+    }
+
+    public static func canonicalPath(_ path: String) -> String {
+        var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
+        if realpath(path, &resolved) != nil {
+            return decodeNullTerminatedCString(resolved)
+        }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+
+    public static func binaryIdentity(atPath path: String) -> DaemonBinaryIdentity? {
+        let canonical = canonicalPath(path)
+        var st = stat()
+        guard Darwin.lstat(canonical, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return DaemonBinaryIdentity(
+            executablePath: canonical,
+            fileSize: Int64(st.st_size),
+            modificationTimeSeconds: Int64(st.st_mtimespec.tv_sec),
+            modificationTimeNanoseconds: Int64(st.st_mtimespec.tv_nsec),
+            inode: UInt64(st.st_ino),
+            device: Int32(st.st_dev)
+        )
+    }
+
+    public static func currentBinaryIdentity() -> DaemonBinaryIdentity? {
+        guard let execPath = currentProcessExecutablePath() else { return nil }
+        return binaryIdentity(atPath: execPath)
+    }
+
+    public static func processExecutablePath(pid: Int32) -> String? {
+        guard pid > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        let path = decodeNullTerminatedCString(buffer)
+        guard !path.isEmpty else { return nil }
+        return canonicalPath(path)
+    }
+
+    public static func processName(pid: Int32) -> String? {
+        guard pid > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: 256)
+        let length = proc_name(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        let name = decodeNullTerminatedCString(buffer)
+        return name.isEmpty ? nil : name
+    }
+
+    public static func evaluateBinaryMismatch(
+        reportedIdentity: DaemonBinaryIdentity?,
+        expectedIdentity: DaemonBinaryIdentity?,
+        runningProcessPath: String?,
+        expectedExecutablePath: String?
+    ) -> Bool {
+        if let expectedIdentity {
+            if let reportedIdentity {
+                return reportedIdentity != expectedIdentity
+            }
+            return true
+        }
+        if let runningProcessPath, let expectedExecutablePath {
+            return canonicalPath(runningProcessPath) != canonicalPath(expectedExecutablePath)
+        }
+        return false
     }
 
     private static func currentProcessExecutablePath() -> String? {
