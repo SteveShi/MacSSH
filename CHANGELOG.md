@@ -1,3 +1,17 @@
+## [2.6.0] - 2026-12-30
+
+### Added
+- **Native Terminal Command Autocomplete Popup (`TermCompleteKit`)**: Added a cursor-following macOS 26 Liquid Glass autocomplete floating panel for both local terminals and remote SSH sessions. Bundles an offline SQLite database compiled from 700+ MIT-licensed Fig CLI specs (45,000+ subcommands, 115,000+ options) alongside native local filesystem, Git, Docker, `package.json`, `Makefile`, `~/.ssh/config`, shell history, MacSSH snippets, saved SSH hosts, and live remote SFTP directory path completions. Includes zero-fork zsh/bash/fish OSC 7502 shell integration, automatic silence guards for alternate-screen TUIs (`vim`/`htop`), password prompts (secure input), and CJK IME composition, plus master toggles and one-click SHA-256 verified database updates in **Settings → Terminal**.
+- **Finder "Open in MacSSH" Integration**: Added a sandboxed Finder Sync Extension (`MacSSHFinderExtension`) for top-level right-click menus on folders and Finder window backgrounds, backed by native macOS `NSServices` ("Services → Open in MacSSH"), folder "Open With" / Dock drag-and-drop support, and a status & one-click enable guide in **Settings → General**. Updated release packaging to inside-out ad-hoc signing so extension sandbox entitlements remain intact without requiring a paid Developer ID.
+
+---
+
+### Chinese
+### 新增
+- **原生终端命令提示浮窗（`TermCompleteKit`）**：为本地终端与远程 SSH 会话新增跟随光标的 macOS 26 Liquid Glass 命令自动补全浮窗。内置基于开源 MIT Fig 规范离线编译的 SQLite 命令库（700+ 常用 CLI、4.5 万+ 子命令、11.5 万+ 选项），融合本地/远端 SFTP 路径、Git、Docker、`package.json`、`Makefile`、`~/.ssh/config`、Shell 历史、MacSSH 代码片段与已保存主机补全；本地终端支持零 fork 的 zsh/bash/fish OSC 7502 精准同步，并自动避让全屏 TUI（`vim`/`htop`）、密码输入与中文 IME 拼字；在「设置 → 终端」提供功能开关、Shell 钩子开关及一键 SHA-256 校验在线更新命令库按钮。
+- **访达右键「在 MacSSH 中打开」**：新增带 App Sandbox 权限的 Finder Sync 扩展（支持右键文件夹与访达空白处一级菜单），同时提供原生 `NSServices`（「服务 → 在 MacSSH 中打开」）与文件夹打开方式/拖放至 Dock 兜底，并在「设置 → 通用」内置扩展状态检测与一键启用引导；发布打包同步升级为由内而外签名以完整保留扩展沙盒权限（无需付费开发者签名）。
+
+---
 ## [2.5.8] - 2026-12-30
 
 ### Changed

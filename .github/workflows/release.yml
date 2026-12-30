@@ -159,9 +159,25 @@ jobs:
           ZIP_NAME="MacSSH-${VERSION}-arm64.zip"
           DMG_NAME="MacSSH-${VERSION}-arm64.dmg"
 
-          echo "Applying deep ad-hoc signature to satisfy Sparkle validation..."
-          codesign --force --deep -s - "$APP_PATH"
+          echo "Applying inside-out ad-hoc signatures (preserving Finder Extension sandbox entitlements)..."
+          if [ -d "$APP_PATH/Contents/Frameworks" ]; then
+            for fw in "$APP_PATH/Contents/Frameworks"/*; do
+              [ -e "$fw" ] && codesign --force --deep -s - "$fw"
+            done
+          fi
+          codesign --force -s - "$APP_PATH/Contents/MacOS/macsshd"
+          codesign --force -s - "$APP_PATH/Contents/MacOS/macssh-cli"
+          FINDER_EXT="$APP_PATH/Contents/PlugIns/MacSSHFinderExtension.appex"
+          if [ -d "$FINDER_EXT" ]; then
+            codesign --force -s - \
+              --entitlements "Targets/MacSSHFinderExtension/MacSSHFinderExtension.entitlements" \
+              "$FINDER_EXT"
+          fi
+          codesign --force -s - "$APP_PATH"
           codesign --verify --deep --strict "$APP_PATH"
+          if [ -d "$FINDER_EXT" ]; then
+            codesign -d --entitlements :- "$FINDER_EXT" 2>&1 | grep -q "com.apple.security.app-sandbox"
+          fi
 
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$GITHUB_WORKSPACE/$ZIP_NAME"
 

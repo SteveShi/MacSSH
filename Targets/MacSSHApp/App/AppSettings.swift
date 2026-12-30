@@ -7,6 +7,7 @@ private let settingsLog = Logger(subsystem: "com.steveshi.macssh", category: "Ap
 
 extension Notification.Name {
     static let terminalAppearanceDidChange = Notification.Name("terminalAppearanceDidChange")
+    static let commandCompletionSettingsDidChange = Notification.Name("commandCompletionSettingsDidChange")
 }
 
 @Observable
@@ -75,6 +76,8 @@ final class AppSettings {
         static let restoreLocalTerminalHistory = "restoreLocalTerminalHistory"
         static let scrollbackHistoryLimit = "scrollbackHistoryLimit"
         static let keepLocalSessionsAlive = "keepLocalSessionsAlive"
+        static let commandCompletionEnabled = "commandCompletionEnabled"
+        static let localShellCompletionHookEnabled = "localShellCompletionHookEnabled"
     }
 
     var fontSize: Double {
@@ -277,6 +280,17 @@ final class AppSettings {
         didSet { save() }
     }
 
+    var commandCompletionEnabled: Bool {
+        didSet {
+            save()
+            NotificationCenter.default.post(name: .commandCompletionSettingsDidChange, object: self)
+        }
+    }
+
+    var localShellCompletionHookEnabled: Bool {
+        didSet { save() }
+    }
+
     init() {
         let defaults = UserDefaults.standard
         let savedSize = defaults.double(forKey: Keys.fontSize)
@@ -301,6 +315,8 @@ final class AppSettings {
         let savedLimit = defaults.integer(forKey: Keys.scrollbackHistoryLimit)
         scrollbackHistoryLimit = savedLimit == 0 ? 10000 : savedLimit
         keepLocalSessionsAlive = defaults.object(forKey: Keys.keepLocalSessionsAlive) as? Bool ?? true
+        commandCompletionEnabled = defaults.object(forKey: Keys.commandCompletionEnabled) as? Bool ?? true
+        localShellCompletionHookEnabled = defaults.object(forKey: Keys.localShellCompletionHookEnabled) as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? true
         notifyConnectionEvents = defaults.object(forKey: Keys.notifyConnectionEvents) as? Bool ?? true
         notifySFTPEvents = defaults.object(forKey: Keys.notifySFTPEvents) as? Bool ?? true
@@ -406,6 +422,8 @@ final class AppSettings {
         defaults.set(restoreLocalTerminalHistory, forKey: Keys.restoreLocalTerminalHistory)
         defaults.set(scrollbackHistoryLimit, forKey: Keys.scrollbackHistoryLimit)
         defaults.set(keepLocalSessionsAlive, forKey: Keys.keepLocalSessionsAlive)
+        defaults.set(commandCompletionEnabled, forKey: Keys.commandCompletionEnabled)
+        defaults.set(localShellCompletionHookEnabled, forKey: Keys.localShellCompletionHookEnabled)
         // NOTE: showLocalInspector / showRemoteInspector are written directly by
         // their own didSet and by tab toggles so saving unrelated settings never
         // overwrites the user's current inspector visibility preference.

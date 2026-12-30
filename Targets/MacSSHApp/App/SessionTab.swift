@@ -39,6 +39,8 @@ final class SessionTab: Identifiable {
     /// Cached surface view — created on first access and live for the tab lifetime.
     /// This ensures the SSH process (PTY) survives sidebar navigation in SwiftUI.
     var cachedSurface: GhosttySurfaceView?
+    @ObservationIgnored private var primaryCompletionAttachment: TerminalCompletionAttachment?
+    @ObservationIgnored private var splitCompletionAttachment: TerminalCompletionAttachment?
 
     /// Connection timestamp for terminal duration tracking.
     var connectedAt: Date = Date()
@@ -62,6 +64,8 @@ final class SessionTab: Identifiable {
     func deactivateMount(_ token: UUID) {
         activeMountTokens.remove(token)
         guard activeMountTokens.isEmpty else { return }
+        primaryCompletionAttachment?.dismiss()
+        splitCompletionAttachment?.dismiss()
         cachedSurface?.setOccluded(true)
         splitSurface?.setOccluded(true)
         terminalModel.setMonitoringVisible(false)
@@ -150,6 +154,8 @@ final class SessionTab: Identifiable {
     }
 
     func closeSplit() {
+        splitCompletionAttachment?.tearDown()
+        splitCompletionAttachment = nil
         let oldSplit = self.splitSurface
         self.isSplit = false
         self.splitSurface = nil
@@ -159,6 +165,23 @@ final class SessionTab: Identifiable {
     // MARK: - Shell Integration Events
 
     func configureSurfaceEvents(for surface: GhosttySurfaceView, isSplitSurface: Bool = false) {
+        let attachment = TerminalCompletionAttachment(
+            surface: surface,
+            isRemoteSession: true,
+            settings: appSettings,
+            remoteSFTPViewModel: terminalModel.sftpViewModel,
+            workingDirectoryProvider: { [weak self] in
+                self?.currentRemotePath ?? "."
+            }
+        )
+        if isSplitSurface {
+            splitCompletionAttachment?.tearDown()
+            splitCompletionAttachment = attachment
+        } else {
+            primaryCompletionAttachment?.tearDown()
+            primaryCompletionAttachment = attachment
+        }
+
         surface.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -237,6 +260,10 @@ final class SessionTab: Identifiable {
 
         case .progressReport(let report):
             self.programStatusStore.applyProgress(report)
+
+        case .secureInputChanged, .shellEditState:
+            let targetAttachment = isSplitSurface ? splitCompletionAttachment : primaryCompletionAttachment
+            targetAttachment?.handleTerminalEvent(event)
 
         case .hoverLink(let url):
             self.programStatusStore.hoveredLink = url

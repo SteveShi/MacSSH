@@ -3,6 +3,7 @@ import MactermKit
 
 @main
 struct MacSSHApp: App {
+    @NSApplicationDelegateAdaptor(MacSSHAppDelegate.self) private var appDelegate
     @StateObject private var updater = Updater()
     @State private var model: AppModel
     @State private var settings: AppSettings
@@ -24,6 +25,7 @@ struct MacSSHApp: App {
         WindowGroup(id: "MacSSHMainWindow") {
             ContentView(model: model, settings: settings)
                 .onAppear {
+                    appDelegate.attach(model: model)
                     NotificationService.shared.configure(settings: settings)
                     GhosttyRuntime.shared.onTerminalEvent = { event in
                         MainActor.assumeIsolated {

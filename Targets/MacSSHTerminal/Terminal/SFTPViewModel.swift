@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SSH2Kit
+import TermCompleteKit
 
 @MainActor
 @Observable
@@ -22,9 +23,26 @@ final class SFTPViewModel {
     private var refreshTask: Task<Void, Never>?
     private var transferTask: Task<Void, Never>?
     private var isTransferInFlight: Bool = false
+    private var completionDirCache: [String: (fetchedAt: Date, entries: [RemoteDirectoryEntry])] = [:]
 
     init(service: SFTPService) {
         self.service = service
+    }
+
+    /// Lists a remote directory for terminal path autocomplete using a short 2-second TTL cache.
+    func listDirectoryForCompletion(at remotePath: String) async throws -> [RemoteDirectoryEntry] {
+        let now = Date()
+        if let cached = completionDirCache[remotePath],
+           now.timeIntervalSince(cached.fetchedAt) < 2.0 {
+            return cached.entries
+        }
+        let listed = try await service.list(path: remotePath)
+        let entries = listed.map { RemoteDirectoryEntry(name: $0.name, isDirectory: $0.isDirectory) }
+        completionDirCache[remotePath] = (now, entries)
+        if completionDirCache.count > 32 {
+            completionDirCache.removeAll()
+        }
+        return entries
     }
 
     /// Cancels all in-flight directory listings and file transfers (e.g. on disconnect).

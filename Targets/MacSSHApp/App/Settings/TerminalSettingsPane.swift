@@ -1,4 +1,5 @@
 import SwiftUI
+import TermCompleteKit
 
 struct TerminalSettingsPane: View {
     @Bindable var settings: AppSettings
@@ -6,6 +7,8 @@ struct TerminalSettingsPane: View {
 
     var body: some View {
         Form {
+            CommandAutocompleteSettingsSection(settings: settings)
+
             Section {
                 Toggle(String(localized: "Enable Shell Integration (OSC 7 / OSC 133)"), isOn: $settings.shellIntegrationEnabled)
                 Toggle(String(localized: "Notify on Long Command Completion"), isOn: $settings.commandCompletionNotification)
@@ -53,6 +56,84 @@ struct TerminalSettingsPane: View {
 
     private func clearSavedHistory() {
         SessionHistoryStore.shared.clearAll()
+    }
+}
+
+private struct CommandAutocompleteSettingsSection: View {
+    @Bindable var settings: AppSettings
+
+    @State private var metadata: CompletionDatabaseMetadata?
+    @State private var isUpdating = false
+
+    var body: some View {
+        Section {
+            Toggle(String(localized: "Enable Command Autocomplete Popup"), isOn: $settings.commandCompletionEnabled)
+            Toggle(String(localized: "Inject Local Shell Integration Hook (zsh/bash/fish)"), isOn: $settings.localShellCompletionHookEnabled)
+                .disabled(!settings.commandCompletionEnabled)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Completion Spec Database"))
+                    if let meta = metadata {
+                        Text(String(localized: "Version \(meta.specVersion) · \(meta.commandCount) commands"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(String(localized: "Not Loaded"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button {
+                    Task { await updateSpecs() }
+                } label: {
+                    if isUpdating {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text(String(localized: "Update Database"))
+                    }
+                }
+                .disabled(isUpdating)
+            }
+        } header: {
+            Text(String(localized: "Command Autocomplete"))
+        } footer: {
+            Text(String(localized: "Displays a cursor-following suggestion popup for local and SSH terminals using offline Fig specs, shell history, snippets, and live SFTP paths."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .onAppear {
+            metadata = MacSSHCompletionManager.shared.metadata()
+        }
+    }
+
+    private func updateSpecs() async {
+        isUpdating = true
+        defer { isUpdating = false }
+        do {
+            let result = try await MacSSHCompletionManager.shared.updateDatabase()
+            metadata = MacSSHCompletionManager.shared.metadata()
+            if result.updated {
+                ToastManager.shared.show(
+                    String(localized: "Completion database updated"),
+                    message: String(localized: "Version \(result.currentVersion) · \(result.commandCount) commands"),
+                    preset: .done
+                )
+            } else {
+                ToastManager.shared.show(
+                    String(localized: "Completion database is up to date"),
+                    preset: .done
+                )
+            }
+        } catch {
+            ToastManager.shared.show(
+                String(localized: "Failed to update completion database"),
+                message: error.localizedDescription,
+                preset: .error
+            )
+        }
     }
 }
 

@@ -12,10 +12,10 @@ struct WhatsNewSheetView: View {
                     .foregroundStyle(.tint)
                     .padding(.top, 8)
 
-                Text(String(localized: "What's New in MacSSH 2.5"))
+                Text(String(localized: "What's New in MacSSH 2.6"))
                     .font(.title2.bold())
 
-                Text(String(localized: "Redesigned native sidebar Settings with instant search, and persistent terminal history that works seamlessly with macsshd."))
+                Text(String(localized: "Cursor-following Liquid Glass command autocomplete for local & SSH terminals, plus instant Finder right-click integration."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -25,24 +25,24 @@ struct WhatsNewSheetView: View {
             // Feature Highlights
             VStack(alignment: .leading, spacing: 18) {
                 featureRow(
-                    icon: "sidebar.left",
+                    icon: "text.badge.checkmark",
                     iconColor: .blue,
-                    title: String(localized: "Native Sidebar Settings & Instant Search"),
-                    subtitle: String(localized: "Rebuilt preferences with a macOS System Settings sidebar, colorful category icons, and instant bilingual keyword filtering.")
+                    title: String(localized: "Cursor-Following Command Autocomplete"),
+                    subtitle: String(localized: "Native Liquid Glass suggestions powered by 700+ offline CLI specs, shell history, snippets, Git/Docker context, and live remote SFTP paths.")
                 )
 
                 featureRow(
-                    icon: "clock.arrow.trianglehead.counterclockwise.rotate.90",
-                    iconColor: .orange,
-                    title: String(localized: "Persistent History with Background Daemon"),
-                    subtitle: String(localized: "Load Previous Terminal History now works alongside Keep Local Sessions Alive—surviving reboots and daemon restarts without duplicate replay.")
-                )
-
-                featureRow(
-                    icon: "sparkles.rectangle.stack",
+                    icon: "arrow.triangle.2.circlepath.circle",
                     iconColor: .green,
-                    title: String(localized: "Cleaner, Self-Explanatory Controls"),
-                    subtitle: String(localized: "Streamlined preference panes with concise labels, generous window sizing, and zero clutter across all seven sections.")
+                    title: String(localized: "Updatable Offline Spec Database"),
+                    subtitle: String(localized: "Toggle autocomplete or local shell hooks anytime and refresh the offline command database with one click in Settings → Terminal.")
+                )
+
+                featureRow(
+                    icon: "folder.badge.plus",
+                    iconColor: .orange,
+                    title: String(localized: "Open in MacSSH from Finder"),
+                    subtitle: String(localized: "Launch a local terminal directly at any folder from Finder's right-click menu, macOS Services, or by dropping folders onto the Dock icon.")
                 )
             }
             .padding(.horizontal, 16)

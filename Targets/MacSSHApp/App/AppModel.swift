@@ -502,6 +502,7 @@ final class AppModel {
             name: title,
             surfaceView: surface,
             isDaemonBacked: built.isDaemonBacked,
+            initialWorkingDirectory: effectiveConfig.workingDirectory,
             settings: settings
         )
         localTabs.append(tab)
@@ -1259,8 +1260,67 @@ final class AppModel {
         return (host, port, explicitUsername)
     }
 
+    /// Parses `macssh://open-local?path=<encoded>` and returns the raw directory path if well-formed.
+    nonisolated static func parseOpenLocalDirectoryURL(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "macssh",
+              url.host?.lowercased() == "open-local",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let rawPath = components.queryItems?.first(where: { $0.name == "path" })?.value else {
+            return nil
+        }
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
+        return trimmed
+    }
+
+    /// Validates an existing local path and returns a standardized directory path
+    /// (falling back to the parent directory when given an existing regular file).
+    nonisolated static func resolveExistingDirectoryPath(from rawPath: String) -> String? {
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return nil }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let standardizedURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        let standardizedPath = standardizedURL.path
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardizedPath, isDirectory: &isDirectory) else {
+            return nil
+        }
+        if isDirectory.boolValue {
+            return standardizedPath
+        }
+        return standardizedURL.deletingLastPathComponent().path
+    }
+
+    @MainActor
+    @discardableResult
+    func openLocalDirectory(_ rawPath: String) -> Bool {
+        guard let resolvedPath = Self.resolveExistingDirectoryPath(from: rawPath) else {
+            return false
+        }
+        var config = GhosttySurfaceConfiguration()
+        config.workingDirectory = resolvedPath
+        config.fontSize = Float(settings.fontSize)
+        config.environmentVariables = LocalShellEnvironment.make(
+            enableCompletionHook: settings.commandCompletionEnabled && settings.localShellCompletionHookEnabled
+        )
+        addLocalTab(config: config)
+        NSApp.activate(ignoringOtherApps: true)
+        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
+
     @MainActor
     func handleURL(_ url: URL) {
+        if url.isFileURL {
+            _ = openLocalDirectory(url.path)
+            return
+        }
+        if let localPath = Self.parseOpenLocalDirectoryURL(url) {
+            _ = openLocalDirectory(localPath)
+            return
+        }
+
         guard let parsed = Self.parseConnectURL(url) else { return }
 
         // Even when matching an existing saved host (case-sensitive POSIX username), require

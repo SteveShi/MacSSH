@@ -100,7 +100,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                     body: String(localized: "Exit code \(exitCode) after \(formattedDuration)")
                 )
             }
-        case .currentDirectoryChanged, .titleChanged, .tabTitleChanged, .programStatus, .progressReport, .hoverLink:
+        case .currentDirectoryChanged, .titleChanged, .tabTitleChanged, .programStatus, .progressReport, .secureInputChanged, .shellEditState, .hoverLink:
             break
         }
     }

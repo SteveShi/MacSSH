@@ -62,6 +62,8 @@ final class LocalTerminalTab: Identifiable {
     var splitSurface: GhosttySurfaceView?
     var isSplitDaemonBacked: Bool = false
     private(set) var splitSessionKey: String?
+    @ObservationIgnored private var primaryCompletionAttachment: TerminalCompletionAttachment?
+    @ObservationIgnored private var splitCompletionAttachment: TerminalCompletionAttachment?
 
     /// Returns the currently focused terminal surface (split pane if first responder, else primary).
     var activeSurface: GhosttySurfaceView {
@@ -84,7 +86,8 @@ final class LocalTerminalTab: Identifiable {
     ) -> (config: GhosttySurfaceConfiguration, isDaemonBacked: Bool) {
         var config = GhosttySurfaceConfiguration()
         config.fontSize = Float(settings.fontSize)
-        config.environmentVariables = LocalShellEnvironment.make()
+        let enableHook = settings.commandCompletionEnabled && settings.localShellCompletionHookEnabled
+        config.environmentVariables = LocalShellEnvironment.make(enableCompletionHook: enableHook)
         let resolvedCwd = workingDirectory ?? NSHomeDirectory()
         config.workingDirectory = resolvedCwd
         if settings.keepLocalSessionsAlive,
@@ -109,6 +112,7 @@ final class LocalTerminalTab: Identifiable {
         name: String,
         surfaceView: GhosttySurfaceView,
         isDaemonBacked: Bool = false,
+        initialWorkingDirectory: String? = nil,
         settings: AppSettings? = nil
     ) {
         self.id = id
@@ -116,6 +120,7 @@ final class LocalTerminalTab: Identifiable {
         self.name = name
         self.surfaceView = surfaceView
         self.isDaemonBacked = isDaemonBacked
+        self.currentDirectoryPath = initialWorkingDirectory ?? NSHomeDirectory()
         self.appSettings = settings
         let resolvedSettings = settings ?? AppSettings()
         GhosttyTerminalView.applyTerminalConfig(
@@ -162,6 +167,8 @@ final class LocalTerminalTab: Identifiable {
     }
 
     func closeSplit(killDaemonSession: Bool = true) {
+        splitCompletionAttachment?.tearDown()
+        splitCompletionAttachment = nil
         let shouldKill = killDaemonSession && isSplitDaemonBacked
         let targetKey = self.splitSessionKey
         let oldSplit = self.splitSurface
@@ -206,6 +213,8 @@ final class LocalTerminalTab: Identifiable {
 
         let oldSurface = self.surfaceView
         oldSurface.onEvent = nil
+        primaryCompletionAttachment?.tearDown()
+        primaryCompletionAttachment = nil
 
         self.isDaemonBacked = built.isDaemonBacked
         self.isProcessExited = false
@@ -249,6 +258,23 @@ final class LocalTerminalTab: Identifiable {
     // MARK: - Shell Integration Events
 
     func configureSurfaceEvents(for surface: GhosttySurfaceView, isSplitSurface: Bool = false) {
+        let attachment = TerminalCompletionAttachment(
+            surface: surface,
+            isRemoteSession: false,
+            settings: appSettings,
+            remoteSFTPViewModel: nil,
+            workingDirectoryProvider: { [weak self] in
+                self?.currentDirectoryPath ?? NSHomeDirectory()
+            }
+        )
+        if isSplitSurface {
+            splitCompletionAttachment?.tearDown()
+            splitCompletionAttachment = attachment
+        } else {
+            primaryCompletionAttachment?.tearDown()
+            primaryCompletionAttachment = attachment
+        }
+
         surface.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -324,6 +350,10 @@ final class LocalTerminalTab: Identifiable {
 
         case .progressReport(let report):
             self.programStatusStore.applyProgress(report)
+
+        case .secureInputChanged, .shellEditState:
+            let targetAttachment = isSplitSurface ? splitCompletionAttachment : primaryCompletionAttachment
+            targetAttachment?.handleTerminalEvent(event)
 
         case .hoverLink(let url):
             self.programStatusStore.hoveredLink = url

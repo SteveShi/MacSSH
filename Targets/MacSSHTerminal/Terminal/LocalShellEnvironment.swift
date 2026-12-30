@@ -1,22 +1,17 @@
 import Foundation
+import TermCompleteKit
 
 /// Builds the environment for a local shell PTY.
 ///
 /// Beyond inheriting the user's environment and guaranteeing a sane `TERM`, this
-/// presents a **Ghostty terminal identity** so Kiro CLI (the Fig / Amazon Q
-/// Developer CLI successor) treats MacSSH's local terminal as a supported
-/// terminal and engages its inline completions / autocomplete engine.
-///
-/// This is legitimate: MacSSH renders with libghostty, so to the shell and to
-/// Kiro's terminal integration it *is* a Ghostty terminal. Kiro's `qterm` layer
-/// reports `__CFBundleIdentifier` / `TERM_PROGRAM` to its desktop helper, which
-/// matches them against its list of supported terminals.
+/// presents a Ghostty terminal identity and optionally injects TermCompleteKit's
+/// lightweight zero-fork OSC 7502 shell integration hook (without modifying `~/.zshrc`).
 enum LocalShellEnvironment {
     /// Fallback terminal type when none is inherited (libghostty normally sets
     /// `TERM=xterm-ghostty` itself when it spawns the PTY).
     static let fallbackTerm = "xterm-256color"
 
-    static func make() -> [String: String] {
+    static func make(enableCompletionHook: Bool = true) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["TERM"] = fallbackTerm
         env["TERM_PROGRAM"] = "ghostty"
@@ -26,6 +21,12 @@ enum LocalShellEnvironment {
         }
         if env["LC_ALL"] == nil || env["LC_ALL"]?.isEmpty == true {
             env["LC_ALL"] = "en_US.UTF-8"
+        }
+        if enableCompletionHook {
+            let overrides = ShellIntegrationScripts.prepareEnvironmentOverrides(baseEnvironment: env)
+            for (k, v) in overrides {
+                env[k] = v
+            }
         }
         return env
     }

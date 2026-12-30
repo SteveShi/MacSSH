@@ -4,6 +4,7 @@ struct GeneralSettingsPane: View {
     @Bindable var settings: AppSettings
 
     @State private var availableInputSources: [InputSourceManager.InputSource] = []
+    @State private var finderExtensionStatus: FinderExtensionManager.Status = .notInstalled
 
     var body: some View {
         Form {
@@ -41,13 +42,57 @@ struct GeneralSettingsPane: View {
             } header: {
                 Text(String(localized: "Notifications"))
             }
+
+            Section {
+                HStack {
+                    Text(String(localized: "Finder Right-Click Menu"))
+                    Spacer()
+                    Text(finderExtensionStatusLabel)
+                        .foregroundStyle(finderExtensionStatus == .enabled ? .green : .secondary)
+                }
+
+                HStack {
+                    Button(String(localized: "Enable Finder Extension")) {
+                        finderExtensionStatus = FinderExtensionManager.enableExtension()
+                    }
+                    .disabled(finderExtensionStatus == .enabled)
+
+                    Button(String(localized: "Open System Settings…")) {
+                        FinderExtensionManager.openExtensionsSettings()
+                    }
+                }
+            } header: {
+                Text(String(localized: "Finder Integration"))
+            } footer: {
+                Text(String(localized: "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-        .onAppear(perform: reloadInputSources)
+        .onAppear {
+            reloadInputSources()
+            refreshFinderExtensionStatus()
+        }
+    }
+
+    private var finderExtensionStatusLabel: String {
+        switch finderExtensionStatus {
+        case .enabled:
+            String(localized: "Enabled")
+        case .disabled:
+            String(localized: "Not Enabled")
+        case .notInstalled:
+            String(localized: "Not Installed")
+        }
     }
 
     private func reloadInputSources() {
         availableInputSources = InputSourceManager.enabledInputSources()
+    }
+
+    private func refreshFinderExtensionStatus() {
+        finderExtensionStatus = FinderExtensionManager.currentStatus()
     }
 
     private func handleNotificationsToggle(enabled: Bool) {

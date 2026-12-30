@@ -1,0 +1,125 @@
+import AppKit
+import Foundation
+
+@MainActor
+final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
+    private weak var model: AppModel?
+    private var pendingURLs: [URL] = []
+
+    func attach(model: AppModel) {
+        self.model = model
+        guard !pendingURLs.isEmpty else { return }
+        let queued = pendingURLs
+        pendingURLs.removeAll()
+        for url in queued {
+            model.handleURL(url)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            routeIncomingURL(url)
+        }
+    }
+
+    @objc func openDirectoryFromService(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        let urls = (pboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+
+        if let first = urls.first {
+            routeIncomingURL(first)
+            return
+        }
+
+        if let text = pboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            let candidateURL = URL(fileURLWithPath: text)
+            routeIncomingURL(candidateURL)
+        }
+    }
+
+    private func routeIncomingURL(_ url: URL) {
+        if let model {
+            model.handleURL(url)
+        } else {
+            pendingURLs.append(url)
+        }
+    }
+}
+
+enum FinderExtensionManager {
+    static let extensionBundleID = "com.steveshi.macssh.finder-extension"
+
+    enum Status: Equatable, Sendable {
+        case enabled
+        case disabled
+        case notInstalled
+    }
+
+    static func currentStatus() -> Status {
+        guard let output = runPluginkit(["-m", "-i", extensionBundleID]) else {
+            return .notInstalled
+        }
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.contains(extensionBundleID) else { continue }
+            if trimmed.hasPrefix("+") {
+                return .enabled
+            }
+            return .disabled
+        }
+        return .notInstalled
+    }
+
+    @discardableResult
+    static func enableExtension() -> Status {
+        if let appexURL = Bundle.main.builtInPlugInsURL?.appendingPathComponent("MacSSHFinderExtension.appex"),
+           FileManager.default.fileExists(atPath: appexURL.path) {
+            _ = runPluginkit(["-a", appexURL.path])
+        }
+        _ = runPluginkit(["-e", "use", "-i", extensionBundleID])
+        return currentStatus()
+    }
+
+    @MainActor
+    static func openExtensionsSettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.ExtensionsPreferences",
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+    }
+
+    private static func runPluginkit(_ arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+}
