@@ -16,11 +16,6 @@ public enum SessionHistoryFormatter {
     public static let maxMetadataByteCount = 64 * 1024
     public static let minimumNonEmptyLineCount = 3
 
-    private static let ansiRegex = try? NSRegularExpression(
-        pattern: #"\x1B\[[0-9;?]*[a-zA-Z]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)"#,
-        options: []
-    )
-
     public static var defaultHistoryDirectory: URL {
         if let override = ProcessInfo.processInfo.environment["MACSSH_HISTORY_DIR"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
@@ -50,45 +45,114 @@ public enum SessionHistoryFormatter {
         return String(text[idx...])
     }
 
+    /// Zero-regex single-pass UTF-8 ANSI CSI/OSC stripper.
     public static func stripANSI(_ text: String) -> String {
-        guard let regex = ansiRegex else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+        guard text.utf8.contains(0x1B) else { return text }
+        var output: [UInt8] = []
+        output.reserveCapacity(text.utf8.count)
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+        var i = 0
+        while i < n {
+            if bytes[i] == 0x1B, i + 1 < n {
+                let next = bytes[i + 1]
+                if next == 0x5B { // '[' CSI sequence: \x1B\[[0-9;?]*[a-zA-Z]
+                    var j = i + 2
+                    while j < n {
+                        let b = bytes[j]
+                        if (b >= 0x30 && b <= 0x39) || b == 0x3B || b == 0x3F {
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if j < n {
+                        let term = bytes[j]
+                        if (term >= 0x41 && term <= 0x5A) || (term >= 0x61 && term <= 0x7A) {
+                            i = j + 1
+                            continue
+                        }
+                    }
+                } else if next == 0x5D { // ']' OSC sequence: \x1B\][^\x07\x1B]*(?:\x07|\x1B\\)
+                    var j = i + 2
+                    while j < n && bytes[j] != 0x07 && bytes[j] != 0x1B {
+                        j += 1
+                    }
+                    if j < n {
+                        if bytes[j] == 0x07 {
+                            i = j + 1
+                            continue
+                        } else if bytes[j] == 0x1B, j + 1 < n, bytes[j + 1] == 0x5C {
+                            i = j + 2
+                            continue
+                        }
+                    }
+                }
+            }
+            output.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private static func isPlainBlank(_ line: Substring) -> Bool {
+        let stripped = stripANSI(String(line))
+        for scalar in stripped.unicodeScalars {
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isFilteredNoiseLine(_ plainLine: String) -> Bool {
+        if (plainLine.contains("Quitted at") || plainLine.contains("Restored at")) &&
+           (plainLine.contains("───") || plainLine.contains("——")) {
+            return true
+        }
+        if plainLine.hasPrefix("Last login:") {
+            return true
+        }
+        return false
     }
 
     public static func sanitizeHistoryText(_ rawText: String) -> String {
-        let lines = rawText.components(separatedBy: "\n")
-        var cleaned: [String] = []
+        let lines = rawText.split(separator: "\n", omittingEmptySubsequences: false)
+        var cleaned: [Substring] = []
+        cleaned.reserveCapacity(lines.count)
+        var firstNonEmpty: Int? = nil
+        var lastNonEmpty: Int = -1
+
         for line in lines {
-            let plainLine = stripANSI(line).trimmingCharacters(in: .whitespaces)
+            let plainLine = stripANSI(String(line)).trimmingCharacters(in: .whitespacesAndNewlines)
             if plainLine.isEmpty {
                 cleaned.append(line)
                 continue
             }
-            if (plainLine.contains("Quitted at") || plainLine.contains("Restored at")) &&
-               (plainLine.contains("───") || plainLine.contains("——")) {
+            if isFilteredNoiseLine(plainLine) {
                 continue
             }
-            if plainLine.hasPrefix("Last login:") {
-                continue
+            if firstNonEmpty == nil {
+                firstNonEmpty = cleaned.count
             }
+            lastNonEmpty = cleaned.count
             cleaned.append(line)
         }
-        while let first = cleaned.first, stripANSI(first).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeFirst()
+
+        guard let start = firstNonEmpty, start <= lastNonEmpty else {
+            return ""
         }
-        while let last = cleaned.last, stripANSI(last).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleaned.removeLast()
-        }
-        return cleaned.joined(separator: "\n")
+        return cleaned[start...lastNonEmpty].joined(separator: "\n")
     }
 
     public static func nonEmptyLineCount(in text: String) -> Int {
-        text.components(separatedBy: "\n").reduce(into: 0) { count, line in
-            if !stripANSI(line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        var count = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !isPlainBlank(line) {
                 count += 1
             }
         }
+        return count
     }
 
     public static func formattedRestorePayload(
@@ -97,14 +161,55 @@ public enum SessionHistoryFormatter {
         lineLimit: Int = 1000,
         restoredAt: Date = Date()
     ) -> String? {
-        let cleaned = sanitizeHistoryText(historyText)
-        guard !cleaned.isEmpty else { return nil }
-
-        let rawLines = cleaned.components(separatedBy: "\n")
         let effectiveLimit = min(max(lineLimit, 100), 50_000)
-        let cappedLines = rawLines.count > effectiveLimit ? Array(rawLines.suffix(effectiveLimit)) : rawLines
-        let contentToRestore = cappedLines.joined(separator: "\n")
-        guard nonEmptyLineCount(in: contentToRestore) >= minimumNonEmptyLineCount else { return nil }
+        let allLines = historyText.split(separator: "\n", omittingEmptySubsequences: false)
+        // Inspect at most the trailing window (with small headroom for stripped dividers/blanks)
+        // so oversized logs do not scan discarded head lines.
+        let scanStart = allLines.count > effectiveLimit + 64 ? (allLines.count - effectiveLimit - 64) : 0
+
+        var keptLines: [Substring] = []
+        keptLines.reserveCapacity(min(allLines.count - scanStart, effectiveLimit + 64))
+        var isNonEmptyFlags: [Bool] = []
+        isNonEmptyFlags.reserveCapacity(min(allLines.count - scanStart, effectiveLimit + 64))
+
+        var firstNonEmpty: Int? = nil
+        var lastNonEmpty: Int = -1
+
+        for idx in scanStart..<allLines.count {
+            let line = allLines[idx]
+            let plainLine = stripANSI(String(line)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if plainLine.isEmpty {
+                keptLines.append(line)
+                isNonEmptyFlags.append(false)
+                continue
+            }
+            if isFilteredNoiseLine(plainLine) {
+                continue
+            }
+            if firstNonEmpty == nil {
+                firstNonEmpty = keptLines.count
+            }
+            lastNonEmpty = keptLines.count
+            keptLines.append(line)
+            isNonEmptyFlags.append(true)
+        }
+
+        guard let trimStart = firstNonEmpty, trimStart <= lastNonEmpty else {
+            return nil
+        }
+
+        let trimmedCount = lastNonEmpty - trimStart + 1
+        let capStart = trimmedCount > effectiveLimit ? (lastNonEmpty - effectiveLimit + 1) : trimStart
+
+        var nonEmptyCount = 0
+        for idx in capStart...lastNonEmpty {
+            if isNonEmptyFlags[idx] {
+                nonEmptyCount += 1
+            }
+        }
+        guard nonEmptyCount >= minimumNonEmptyLineCount else { return nil }
+
+        let contentToRestore = keptLines[capStart...lastNonEmpty].joined(separator: "\n")
 
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -169,7 +274,7 @@ public enum SessionHistoryFormatter {
 
         let expectedSize = Int(min(Int64(maxBytes), max(0, st.st_size)))
         var result = Data(capacity: expectedSize)
-        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while result.count < maxBytes {
             let chunkLimit = min(buffer.count, maxBytes - result.count)
             let n = Darwin.read(fd, &buffer, chunkLimit)

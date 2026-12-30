@@ -104,8 +104,8 @@ private struct CommandAutocompleteSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .onAppear {
-            metadata = MacSSHCompletionManager.shared.metadata()
+        .task {
+            metadata = await MacSSHCompletionManager.shared.metadataAsync()
         }
     }
 

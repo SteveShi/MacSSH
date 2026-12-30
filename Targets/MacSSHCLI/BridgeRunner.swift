@@ -103,7 +103,9 @@ public enum BridgeRunner {
         cwd: String?,
         shell: String?,
         command: [String]? = nil,
-        attributes: [String: String]? = nil
+        attributes: [String: String]? = nil,
+        historyTabID: UUID? = nil,
+        historyLineLimit: Int = 10_000
     ) throws -> Never {
         signal(SIGPIPE, SIG_IGN)
         signal(SIGHUP, SIG_IGN)
@@ -193,7 +195,9 @@ public enum BridgeRunner {
                 columns: initialSize.cols,
                 rows: initialSize.rows,
                 attributes: attributes,
-                attachStream: true
+                attachStream: true,
+                historyTabID: historyTabID,
+                historyLineLimit: historyTabID != nil ? historyLineLimit : nil
             ),
             authToken: authToken,
             timeoutMs: 5000
@@ -206,12 +210,21 @@ public enum BridgeRunner {
 
         let response = try UnixSocketWire.decodeControlResponse(respPayload)
         switch response {
-        case .openedOrAttached(_, let replayData):
+        case .openedOrAttached(_, let replayData, let wasCreated):
             if !replayData.isEmpty {
                 try replayData.withUnsafeBytes { rawBuffer in
                     guard let base = rawBuffer.baseAddress else { return }
                     try UnixSocketWire.writeAllRaw(fd: STDOUT_FILENO, base: base, count: rawBuffer.count, timeoutMs: 5000)
                 }
+            } else if (wasCreated ?? true),
+                      command == nil,
+                      let historyTabID,
+                      let payload = SessionHistoryFormatter.loadFormattedRestorePayload(
+                          tabID: historyTabID,
+                          lineLimit: historyLineLimit
+                      ) {
+                let payloadBytes = Array(payload.utf8)
+                try UnixSocketWire.writeAll(fd: STDOUT_FILENO, bytes: payloadBytes, timeoutMs: 5000)
             }
         case .error(let code, let message):
             throw DaemonWireError.daemonError(code: code, message: message)

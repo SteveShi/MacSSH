@@ -24,6 +24,7 @@ struct MacSSHApp: App {
     var body: some Scene {
         WindowGroup(id: "MacSSHMainWindow") {
             ContentView(model: model, settings: settings)
+                .environment(\.locale, settings.appLanguage.locale)
                 .onAppear {
                     appDelegate.attach(model: model)
                     NotificationService.shared.configure(settings: settings)
@@ -186,6 +187,7 @@ struct MacSSHApp: App {
 
         Settings {
             SettingsView(settings: settings, model: model)
+                .environment(\.locale, settings.appLanguage.locale)
                 .overlay(alignment: .bottom) {
                     ToastOverlayView()
                 }

@@ -753,7 +753,9 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
             let cols,
             let rows,
             let attr,
-            let attachStream
+            let attachStream,
+            let historyTabID,
+            let historyLineLimit
         ):
             if attachStream && self.attachedSessionKey != nil {
                 sendResponse(
@@ -763,7 +765,7 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                 return
             }
             do {
-                let (summary, replayData, session) = try registry.openOrAttach(
+                let (summary, replayData, session, wasCreated) = try registry.openOrAttach(
                     sessionKey: sessionKey,
                     title: title,
                     command: command,
@@ -774,14 +776,22 @@ final class ClientConnection: SessionClientBridge, @unchecked Sendable {
                     rows: rows,
                     attributes: attr,
                     attachStream: attachStream,
-                    clientBridge: attachStream ? self : nil
+                    clientBridge: attachStream ? self : nil,
+                    historyTabID: historyTabID,
+                    historyLineLimit: historyLineLimit
                 )
                 if attachStream {
                     self.attachedSessionKey = session.sessionKey
                     cancelIdleTimer()
-                    sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: false)
+                    sendResponse(
+                        .openedOrAttached(summary: summary, replayData: replayData, wasCreated: wasCreated),
+                        closeAfterFlush: false
+                    )
                 } else {
-                    sendResponse(.openedOrAttached(summary: summary, replayData: replayData), closeAfterFlush: true)
+                    sendResponse(
+                        .openedOrAttached(summary: summary, replayData: replayData, wasCreated: wasCreated),
+                        closeAfterFlush: true
+                    )
                 }
             } catch let error as DaemonWireError {
                 if case .daemonError(let code, let message) = error {

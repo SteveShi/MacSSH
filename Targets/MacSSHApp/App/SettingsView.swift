@@ -135,7 +135,7 @@ private struct SettingsDetailContainer: View {
         Group {
             switch category {
             case .general:
-                GeneralSettingsPane(settings: settings)
+                GeneralSettingsPane(settings: settings, model: model)
             case .appearance:
                 AppearanceSettingsPane(settings: settings, activeThemeTarget: $activeThemeTarget)
             case .terminal:

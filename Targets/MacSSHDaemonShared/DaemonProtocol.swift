@@ -88,7 +88,9 @@ public enum DaemonControlRequest: Codable, Sendable {
         columns: UInt16,
         rows: UInt16,
         attributes: [String: String]?,
-        attachStream: Bool
+        attachStream: Bool,
+        historyTabID: UUID? = nil,
+        historyLineLimit: Int? = nil
     )
     case listSessions
     case captureSession(target: String, full: Bool, lastCommandOnly: Bool)
@@ -136,7 +138,7 @@ public struct DaemonRequest: Codable, Sendable {
 
 public enum DaemonControlResponse: Codable, Sendable {
     case pong(version: UInt32, pid: Int32, activeSessionCount: Int, binaryIdentity: DaemonBinaryIdentity? = nil)
-    case openedOrAttached(summary: DaemonSessionSummary, replayData: Data)
+    case openedOrAttached(summary: DaemonSessionSummary, replayData: Data, wasCreated: Bool? = nil)
     case sessionList([DaemonSessionSummary])
     case captured(summary: DaemonSessionSummary, text: String)
     case ok

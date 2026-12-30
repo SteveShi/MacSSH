@@ -10,6 +10,10 @@ public final class SessionHistoryStore {
 
     private let fileManager = FileManager.default
     private let historyDir: URL
+    private nonisolated let ioQueue = DispatchQueue(
+        label: "com.steveshi.macssh.session-history",
+        qos: .utility
+    )
 
     public init(historyDirectory: URL? = nil) {
         self.historyDir = historyDirectory ?? SessionHistoryFormatter.defaultHistoryDirectory
@@ -42,16 +46,54 @@ public final class SessionHistoryStore {
 
     /// Saves the scrollback text and metadata for a specific tab.
     public func save(tabID: UUID, text: String, metadata: Metadata) {
-        ensureDirectoryExists()
-        let boundedText = Self.truncateTailUTF8(text, maxBytes: Self.maxHistoryByteCount)
+        Self.writeHistoryFiles(tabID: tabID, text: text, metadata: metadata, historyDir: historyDir)
+    }
+
+    /// Offloads ANSI sanitization, threshold check, and atomic history persistence off `@MainActor`.
+    public func saveSnapshotAsync(
+        tabID: UUID,
+        rawText: String,
+        tabName: String,
+        quittedAt: Date,
+        connectedAt: Date
+    ) {
+        let dir = historyDir
+        ioQueue.async {
+            let cleaned = SessionHistoryFormatter.sanitizeHistoryText(rawText)
+            let nonEmptyCount = SessionHistoryFormatter.nonEmptyLineCount(in: cleaned)
+            if nonEmptyCount == 0 && quittedAt.timeIntervalSince(connectedAt) < 2.0 {
+                return
+            }
+            guard nonEmptyCount >= SessionHistoryFormatter.minimumNonEmptyLineCount else {
+                Self.removeHistoryFiles(tabID: tabID, historyDir: dir)
+                return
+            }
+            let metadata = Metadata(quittedAt: quittedAt, tabName: tabName)
+            Self.writeHistoryFiles(tabID: tabID, text: cleaned, metadata: metadata, historyDir: dir)
+        }
+    }
+
+    nonisolated private static func writeHistoryFiles(
+        tabID: UUID,
+        text: String,
+        metadata: Metadata,
+        historyDir: URL
+    ) {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: historyDir.path) {
+            try? fm.createDirectory(at: historyDir, withIntermediateDirectories: true)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: historyDir.path)
+
+        let boundedText = truncateTailUTF8(text, maxBytes: maxHistoryByteCount)
         let trimmed = boundedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            remove(tabID: tabID)
+            removeHistoryFiles(tabID: tabID, historyDir: historyDir)
             return
         }
 
-        let textURL = textFileURL(for: tabID)
-        let metaURL = metaFileURL(for: tabID)
+        let textURL = SessionHistoryFormatter.textFileURL(for: tabID, in: historyDir)
+        let metaURL = SessionHistoryFormatter.metaFileURL(for: tabID, in: historyDir)
 
         do {
             try ConnectionsStore.writeSecureAtomically(Data(boundedText.utf8), to: textURL, directoryPermissions: 0o700)
@@ -62,6 +104,12 @@ public final class SessionHistoryStore {
         } catch {
             NSLog("[SessionHistoryStore] Failed to save history for tab \(tabID): \(error)")
         }
+    }
+
+    nonisolated private static func removeHistoryFiles(tabID: UUID, historyDir: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: SessionHistoryFormatter.textFileURL(for: tabID, in: historyDir))
+        try? fm.removeItem(at: SessionHistoryFormatter.metaFileURL(for: tabID, in: historyDir))
     }
 
     public func hasHistory(tabID: UUID) -> Bool {

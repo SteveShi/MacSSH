@@ -6,15 +6,15 @@ let project = Project(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
         .package(url: "https://github.com/SteveShi/MactermKit.git", from: "1.0.41"),
         .package(url: "https://github.com/SteveShi/SSH2Kit.git", from: "1.3.39"),
-        .package(url: "https://github.com/SteveShi/TermCompleteKit.git", from: "1.0.0")
+        .package(url: "https://github.com/SteveShi/TermCompleteKit.git", from: "1.0.1")
     ],
     settings: .settings(
         base: [
             "MACOSX_DEPLOYMENT_TARGET": "26.0",
             "SWIFT_VERSION": "6.0",
             "PRODUCT_NAME": "MacSSH",
-            "MARKETING_VERSION": "2.6.0",
-            "CURRENT_PROJECT_VERSION": "20600",
+            "MARKETING_VERSION": "2.6.1",
+            "CURRENT_PROJECT_VERSION": "20601",
             "ARCHS": "arm64",
             "ONLY_ACTIVE_ARCH": "NO"
         ]

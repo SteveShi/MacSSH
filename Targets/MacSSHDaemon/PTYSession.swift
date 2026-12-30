@@ -93,6 +93,13 @@ final class PTYSession: @unchecked Sendable {
     var attributes: [String: String]
     private var replayRing = ReplayRingBuffer(capacity: DaemonProtocol.maxReplayByteCount)
     var replayBuffer: Data { replayRing.snapshot() }
+
+    func seedReplayBuffer(_ data: Data) {
+        guard !data.isEmpty else { return }
+        data.withUnsafeBytes { raw in
+            replayRing.append(raw)
+        }
+    }
     private(set) var isClosed = false
     private var isReadSuspended = false
     private var isWriteSuspended = false

@@ -321,6 +321,22 @@
         }
       }
     },
+    "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达右键菜单中添加「在 MacSSH 中打开」。即使未启用扩展，仍可通过右键文件夹 → 服务 → 在 MacSSH 中打开使用。"
+          }
+        }
+      }
+    },
     "Adjust the terminal color scheme and semi-transparent background blur.": {
       "extractionState": "stale",
       "localizations": {
@@ -1044,6 +1060,22 @@
         }
       }
     },
+    "Command Autocomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Autocomplete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令自动补全"
+          }
+        }
+      }
+    },
     "Command Completed": {
       "localizations": {
         "en": {
@@ -1152,6 +1184,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "耗时 %@ 完成"
+          }
+        }
+      }
+    },
+    "Completion Spec Database": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completion Spec Database"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令规范数据库"
+          }
+        }
+      }
+    },
+    "Completion database is up to date": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completion database is up to date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令数据库已是最新版本"
+          }
+        }
+      }
+    },
+    "Completion database updated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completion database updated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令数据库已更新"
           }
         }
       }
@@ -1569,6 +1649,38 @@
         }
       }
     },
+    "Cursor-Following Command Autocomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor-Following Command Autocomplete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "光标跟随命令补全浮窗"
+          }
+        }
+      }
+    },
+    "Cursor-following Liquid Glass command autocomplete for local & SSH terminals, plus instant Finder right-click integration.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor-following Liquid Glass command autocomplete for local & SSH terminals, plus instant Finder right-click integration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为本地与 SSH 终端带来跟随光标的 Liquid Glass 命令自动补全浮窗，并新增访达右键快速打开目录。"
+          }
+        }
+      }
+    },
     "Custom": {
       "localizations": {
         "en": {
@@ -1805,6 +1917,22 @@
         }
       }
     },
+    "Displays a cursor-following suggestion popup for local and SSH terminals using offline Fig specs, shell history, snippets, and live SFTP paths.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Displays a cursor-following suggestion popup for local and SSH terminals using offline Fig specs, shell history, snippets, and live SFTP paths."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本地与 SSH 终端中显示跟随光标的命令补全浮窗，结合离线 Fig 命令规范库、Shell 历史、代码片段与实时 SFTP 远端路径。"
+          }
+        }
+      }
+    },
     "Do Not Switch": {
       "localizations": {
         "en": {
@@ -1999,6 +2127,38 @@
         }
       }
     },
+    "Enable Command Autocomplete Popup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Command Autocomplete Popup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用终端命令提示浮窗"
+          }
+        }
+      }
+    },
+    "Enable Finder Extension": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Finder Extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用访达扩展"
+          }
+        }
+      }
+    },
     "Enable Notifications": {
       "localizations": {
         "en": {
@@ -2059,6 +2219,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用这些特效，享受更现代、更前沿的 macOS 体验。"
+          }
+        }
+      }
+    },
+    "Enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
           }
         }
       }
@@ -2472,6 +2648,22 @@
         }
       }
     },
+    "Failed to update completion database": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to update completion database"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新命令数据库失败"
+          }
+        }
+      }
+    },
     "File already exists. Overwrite is disabled in Settings.": {
       "localizations": {
         "en": {
@@ -2516,6 +2708,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "填充用户名"
+          }
+        }
+      }
+    },
+    "Finder Integration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder Integration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访达集成"
+          }
+        }
+      }
+    },
+    "Finder Right-Click Menu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder Right-Click Menu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访达右键菜单"
           }
         }
       }
@@ -2909,6 +3133,22 @@
         }
       }
     },
+    "Inject Local Shell Integration Hook (zsh/bash/fish)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inject Local Shell Integration Hook (zsh/bash/fish)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用本地 Shell 集成钩子（zsh/bash/fish 精准同步）"
+          }
+        }
+      }
+    },
     "Input Method": {
       "localizations": {
         "en": {
@@ -3104,6 +3344,23 @@
         }
       }
     },
+    "Language": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言"
+          }
+        }
+      }
+    },
     "Last Sync Status": {
       "localizations": {
         "en": {
@@ -3132,6 +3389,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近同步时间"
+          }
+        }
+      }
+    },
+    "Launch a local terminal directly at any folder from Finder's right-click menu, macOS Services, or by dropping folders onto the Dock icon.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch a local terminal directly at any folder from Finder's right-click menu, macOS Services, or by dropping folders onto the Dock icon."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过访达右键一级菜单、系统「服务」或拖放文件夹到程序坞图标，一键打开定位至目标路径的本地终端。"
           }
         }
       }
@@ -3572,6 +3845,22 @@
         }
       }
     },
+    "Native Liquid Glass suggestions powered by 700+ offline CLI specs, shell history, snippets, Git/Docker context, and live remote SFTP paths.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native Liquid Glass suggestions powered by 700+ offline CLI specs, shell history, snippets, Git/Docker context, and live remote SFTP paths."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生 Liquid Glass 补全浮窗，内置 700+ 离线 CLI 规范，融合 Shell 历史、代码片段、Git/Docker 上下文与实时 SFTP 远端路径。"
+          }
+        }
+      }
+    },
     "Native Shell Integration & HUD": {
       "localizations": {
         "en": {
@@ -3824,6 +4113,22 @@
         }
       }
     },
+    "Not Enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未启用"
+          }
+        }
+      }
+    },
     "Not Installed": {
       "localizations": {
         "en": {
@@ -3836,6 +4141,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未安装"
+          }
+        }
+      }
+    },
+    "Not Loaded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Loaded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未加载"
           }
         }
       }
@@ -3996,6 +4317,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开外部链接？"
+          }
+        }
+      }
+    },
+    "Open System Settings…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Settings…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统设置…"
+          }
+        }
+      }
+    },
+    "Open in MacSSH from Finder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in MacSSH from Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访达右键「在 MacSSH 中打开」"
           }
         }
       }
@@ -4799,6 +5152,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新启动"
+          }
+        }
+      }
+    },
+    "Restart MacSSH to apply the new language across all menus and windows.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart MacSSH to apply the new language across all menus and windows."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启 MacSSH 以在所有菜单和窗口中应用新语言。"
+          }
+        }
+      }
+    },
+    "Restart Now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart Now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即重启"
           }
         }
       }
@@ -6139,6 +6526,22 @@
         }
       }
     },
+    "Toggle autocomplete or local shell hooks anytime and refresh the offline command database with one click in Settings → Terminal.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle autocomplete or local shell hooks anytime and refresh the offline command database with one click in Settings → Terminal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随时在「设置 → 终端」开关命令补全或本地 Shell 钩子，并一键拉取经 SHA-256 校验的最新离线命令库。"
+          }
+        }
+      }
+    },
     "Transfer Complete": {
       "localizations": {
         "en": {
@@ -6264,6 +6667,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未知的主机密钥签名"
+          }
+        }
+      }
+    },
+    "Updatable Offline Spec Database": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updatable Offline Spec Database"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可在线更新的离线命令库"
+          }
+        }
+      }
+    },
+    "Update Database": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Database"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新数据库"
           }
         }
       }
@@ -6462,6 +6897,22 @@
         }
       }
     },
+    "Version %@ · %lld commands": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %1$@ · %2$lld commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本 %1$@ · %2$lld 个命令"
+          }
+        }
+      }
+    },
     "Version 0.1.0 (1)": {
       "extractionState": "stale",
       "localizations": {
@@ -6601,6 +7052,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "MacSSH 2.5 新功能"
+          }
+        }
+      }
+    },
+    "What's New in MacSSH 2.6": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What's New in MacSSH 2.6"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MacSSH 2.6 新特性"
           }
         }
       }
@@ -7083,422 +7550,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接失败"
-          }
-        }
-      }
-    },
-    "Finder Integration": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Finder Integration"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "访达集成"
-          }
-        }
-      }
-    },
-    "Finder Right-Click Menu": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Finder Right-Click Menu"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "访达右键菜单"
-          }
-        }
-      }
-    },
-    "Enable Finder Extension": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Finder Extension"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用访达扩展"
-          }
-        }
-      }
-    },
-    "Open System Settings…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open System Settings…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开系统设置…"
-          }
-        }
-      }
-    },
-    "Enabled": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enabled"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已启用"
-          }
-        }
-      }
-    },
-    "Not Enabled": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Enabled"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未启用"
-          }
-        }
-      }
-    },
-    "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在访达右键菜单中添加「在 MacSSH 中打开」。即使未启用扩展，仍可通过右键文件夹 → 服务 → 在 MacSSH 中打开使用。"
-          }
-        }
-      }
-    },
-    "Command Autocomplete": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command Autocomplete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令自动补全"
-          }
-        }
-      }
-    },
-    "Enable Command Autocomplete Popup": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable Command Autocomplete Popup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用终端命令提示浮窗"
-          }
-        }
-      }
-    },
-    "Inject Local Shell Integration Hook (zsh/bash/fish)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inject Local Shell Integration Hook (zsh/bash/fish)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用本地 Shell 集成钩子（zsh/bash/fish 精准同步）"
-          }
-        }
-      }
-    },
-    "Completion Spec Database": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completion Spec Database"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令规范数据库"
-          }
-        }
-      }
-    },
-    "Version %@ · %lld commands": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Version %1$@ · %2$lld commands"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "版本 %1$@ · %2$lld 个命令"
-          }
-        }
-      }
-    },
-    "Not Loaded": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Loaded"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未加载"
-          }
-        }
-      }
-    },
-    "Update Database": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Database"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新数据库"
-          }
-        }
-      }
-    },
-    "Displays a cursor-following suggestion popup for local and SSH terminals using offline Fig specs, shell history, snippets, and live SFTP paths.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Displays a cursor-following suggestion popup for local and SSH terminals using offline Fig specs, shell history, snippets, and live SFTP paths."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在本地与 SSH 终端中显示跟随光标的命令补全浮窗，结合离线 Fig 命令规范库、Shell 历史、代码片段与实时 SFTP 远端路径。"
-          }
-        }
-      }
-    },
-    "Completion database updated": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completion database updated"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令数据库已更新"
-          }
-        }
-      }
-    },
-    "Completion database is up to date": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completion database is up to date"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令数据库已是最新版本"
-          }
-        }
-      }
-    },
-    "Failed to update completion database": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to update completion database"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新命令数据库失败"
-          }
-        }
-      }
-    },
-    "What's New in MacSSH 2.6": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "What's New in MacSSH 2.6"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MacSSH 2.6 新特性"
-          }
-        }
-      }
-    },
-    "Cursor-following Liquid Glass command autocomplete for local & SSH terminals, plus instant Finder right-click integration.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cursor-following Liquid Glass command autocomplete for local & SSH terminals, plus instant Finder right-click integration."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为本地与 SSH 终端带来跟随光标的 Liquid Glass 命令自动补全浮窗，并新增访达右键快速打开目录。"
-          }
-        }
-      }
-    },
-    "Cursor-Following Command Autocomplete": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cursor-Following Command Autocomplete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "光标跟随命令补全浮窗"
-          }
-        }
-      }
-    },
-    "Native Liquid Glass suggestions powered by 700+ offline CLI specs, shell history, snippets, Git/Docker context, and live remote SFTP paths.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Native Liquid Glass suggestions powered by 700+ offline CLI specs, shell history, snippets, Git/Docker context, and live remote SFTP paths."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原生 Liquid Glass 补全浮窗，内置 700+ 离线 CLI 规范，融合 Shell 历史、代码片段、Git/Docker 上下文与实时 SFTP 远端路径。"
-          }
-        }
-      }
-    },
-    "Updatable Offline Spec Database": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updatable Offline Spec Database"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可在线更新的离线命令库"
-          }
-        }
-      }
-    },
-    "Toggle autocomplete or local shell hooks anytime and refresh the offline command database with one click in Settings → Terminal.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle autocomplete or local shell hooks anytime and refresh the offline command database with one click in Settings → Terminal."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "随时在「设置 → 终端」开关命令补全或本地 Shell 钩子，并一键拉取经 SHA-256 校验的最新离线命令库。"
-          }
-        }
-      }
-    },
-    "Open in MacSSH from Finder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open in MacSSH from Finder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "访达右键「在 MacSSH 中打开」"
-          }
-        }
-      }
-    },
-    "Launch a local terminal directly at any folder from Finder's right-click menu, macOS Services, or by dropping folders onto the Dock icon.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Launch a local terminal directly at any folder from Finder's right-click menu, macOS Services, or by dropping folders onto the Dock icon."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过访达右键一级菜单、系统「服务」或拖放文件夹到程序坞图标，一键打开定位至目标路径的本地终端。"
           }
         }
       }

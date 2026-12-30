@@ -1526,4 +1526,85 @@ struct MacSSHTests {
         #expect(statusAfter.stdout.contains("PID:              \(newPID)"))
         #expect(!statusAfter.stdout.contains("outdated"))
     }
+
+    @Test("AppSettings.AppLanguage persists selection, updates AppleLanguages, and signals restart state")
+    @MainActor
+    func testAppLanguageSelectionAndPersistence() {
+        let defaults = UserDefaults.standard
+        let savedAppLang = defaults.object(forKey: "appLanguage")
+        let savedAppDomainAppleLangs = AppSettings.appDomainAppleLanguages(defaults: defaults)
+        defer {
+            if let savedAppLang {
+                defaults.set(savedAppLang, forKey: "appLanguage")
+            } else {
+                defaults.removeObject(forKey: "appLanguage")
+            }
+            if let savedAppDomainAppleLangs {
+                defaults.set(savedAppDomainAppleLangs, forKey: "AppleLanguages")
+            } else {
+                defaults.removeObject(forKey: "AppleLanguages")
+            }
+        }
+
+        defaults.removeObject(forKey: "appLanguage")
+        defaults.removeObject(forKey: "AppleLanguages")
+
+        let settings = AppSettings()
+        #expect(settings.appLanguage == .system)
+        #expect(settings.launchLanguage == .system)
+        #expect(settings.requiresRestartForLanguageChange == false)
+
+        settings.appLanguage = .simplifiedChinese
+        #expect(defaults.string(forKey: "appLanguage") == "zh-Hans")
+        #expect(AppSettings.appDomainAppleLanguages(defaults: defaults) == ["zh-Hans"])
+        #expect(settings.requiresRestartForLanguageChange == true)
+
+        settings.appLanguage = .english
+        #expect(defaults.string(forKey: "appLanguage") == "en")
+        #expect(AppSettings.appDomainAppleLanguages(defaults: defaults) == ["en"])
+        #expect(settings.appLanguage.locale == Locale(identifier: "en"))
+
+        settings.appLanguage = .system
+        #expect(defaults.string(forKey: "appLanguage") == "system")
+        #expect(AppSettings.appDomainAppleLanguages(defaults: defaults) == nil)
+        #expect(settings.requiresRestartForLanguageChange == false)
+
+        #expect(AppSettings.AppLanguage.fromAppleLanguages(["zh-Hans-CN"]) == .simplifiedChinese)
+        #expect(AppSettings.AppLanguage.fromAppleLanguages(["en-US"]) == .english)
+        #expect(AppSettings.AppLanguage.fromAppleLanguages(nil) == .system)
+
+        let langHits = SettingsSearchItem.search("language")
+        #expect(langHits.contains(where: { $0.id == "general.language" && $0.category == .general }))
+        let zhHits = SettingsSearchItem.search("语言")
+        #expect(zhHits.contains(where: { $0.id == "general.language" }))
+    }
+
+    @Test("SessionHistoryFormatter zero-regex ANSI stripper handles CSI/OSC sequences and trims leading blanks in O(N)")
+    func testSessionHistoryFormatterFastANSIAndTrimming() {
+        let oscBel = "\u{1B}]0;Window Title\u{07}hello \u{1B}[38;2;255;100;0mworld\u{1B}[0m"
+        #expect(SessionHistoryFormatter.stripANSI(oscBel) == "hello world")
+
+        let oscST = "\u{1B}]7;file://host/tmp\u{1B}\\line two"
+        #expect(SessionHistoryFormatter.stripANSI(oscST) == "line two")
+
+        let leadingBlanks = Array(repeating: "\u{1B}[0m   ", count: 500).joined(separator: "\n")
+        let body = [
+            "Last login: Wed Dec 30 23:00:00 on ttys001",
+            "\u{1B}[90m─── >_* Quitted at 12/30 23:00 ───\u{1B}[0m",
+            "cmd 1",
+            "output 1",
+            "cmd 2",
+            "output 2"
+        ].joined(separator: "\n")
+        let payload = SessionHistoryFormatter.formattedRestorePayload(
+            historyText: leadingBlanks + "\n" + body + "\n\n\u{1B}[0m",
+            quittedAt: Date(timeIntervalSince1970: 1_760_000_000),
+            lineLimit: 200
+        )
+        #expect(payload != nil)
+        #expect(payload?.contains("cmd 1") == true)
+        #expect(payload?.contains("output 2") == true)
+        #expect(payload?.contains("Last login:") == false)
+        #expect(payload?.components(separatedBy: "Quitted at").count == 2)
+    }
 }

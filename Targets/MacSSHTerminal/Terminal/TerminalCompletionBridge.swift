@@ -4,29 +4,84 @@ import MactermKit
 import TermCompleteKit
 
 /// Shared manager owning the compiled Fig Spec SQLite database and online updater.
+/// Opens the SQLite database off `@MainActor` when warmed asynchronously so app startup
+/// and terminal history restoration never stall the UI thread.
 @MainActor
 final class MacSSHCompletionManager {
     static let shared = MacSSHCompletionManager()
 
-    let database: CompletionDatabase
-    let updater: CompletionDatabaseUpdater
-    private let sharedHistory: ShellHistoryGenerator
+    private var cachedDatabase: CompletionDatabase?
+    private var cachedUpdater: CompletionDatabaseUpdater?
+    private var warmupTask: Task<CompletionDatabase, Never>?
+    private let sharedHistory = ShellHistoryGenerator()
 
-    private init() {
-        self.database = CompletionDatabase()
-        self.updater = CompletionDatabaseUpdater(database: database)
-        self.sharedHistory = ShellHistoryGenerator()
+    private init() {}
+
+    var database: CompletionDatabase {
+        if let cachedDatabase {
+            return cachedDatabase
+        }
+        let db = CompletionDatabase()
+        cachedDatabase = db
+        return db
+    }
+
+    var updater: CompletionDatabaseUpdater {
+        if let cachedUpdater {
+            return cachedUpdater
+        }
+        let created = CompletionDatabaseUpdater(database: database)
+        cachedUpdater = created
+        return created
+    }
+
+    func resolveDatabaseAsync() async -> CompletionDatabase {
+        if let cachedDatabase {
+            return cachedDatabase
+        }
+        if let warmupTask {
+            let db = await warmupTask.value
+            cachedDatabase = db
+            return db
+        }
+        let task = Task.detached(priority: .utility) {
+            CompletionDatabase()
+        }
+        warmupTask = task
+        let db = await task.value
+        cachedDatabase = db
+        return db
     }
 
     func metadata() -> CompletionDatabaseMetadata? {
         database.metadata()
     }
 
+    func metadataAsync() async -> CompletionDatabaseMetadata? {
+        let db = await resolveDatabaseAsync()
+        return await Task.detached(priority: .utility) {
+            db.metadata()
+        }.value
+    }
+
     func updateDatabase(force: Bool = false) async throws -> CompletionDatabaseUpdateResult {
-        try await updater.checkAndUpdate(force: force)
+        _ = await resolveDatabaseAsync()
+        return try await updater.checkAndUpdate(force: force)
     }
 
     func makeEngine(remoteSFTPViewModel: SFTPViewModel? = nil) -> CompletionEngine {
+        buildEngine(database: database, remoteSFTPViewModel: remoteSFTPViewModel)
+    }
+
+    func makeEngineAsync(remoteSFTPViewModel: SFTPViewModel? = nil) async -> CompletionEngine {
+        let db = await resolveDatabaseAsync()
+        return buildEngine(database: db, remoteSFTPViewModel: remoteSFTPViewModel)
+    }
+
+    private func buildEngine(
+        database: CompletionDatabase,
+        remoteSFTPViewModel: SFTPViewModel?
+    ) -> CompletionEngine {
         let engine = CompletionEngine(database: database, historyGenerator: sharedHistory)
         let customProvider = MacSSHCustomCompletionProvider()
         let remoteProvider: RemotePathProvider? = remoteSFTPViewModel.map {
@@ -42,6 +97,35 @@ final class MacSSHCompletionManager {
     }
 }
 
+/// Short-TTL cache avoiding synchronous disk reads & JSON decoding on every keystroke.
+private actor MacSSHCompletionStoreCache {
+    static let shared = MacSSHCompletionStoreCache()
+
+    private var cachedConnections: [SSHConnection] = []
+    private var connectionsLoadedAt: Date = .distantPast
+    private var cachedSnippets: [Snippet] = []
+    private var snippetsLoadedAt: Date = .distantPast
+    private let ttl: TimeInterval = 2.0
+
+    func connections() -> [SSHConnection] {
+        let now = Date()
+        if now.timeIntervalSince(connectionsLoadedAt) >= ttl {
+            cachedConnections = ConnectionsStore.load()
+            connectionsLoadedAt = now
+        }
+        return cachedConnections
+    }
+
+    func snippets() -> [Snippet] {
+        let now = Date()
+        if now.timeIntervalSince(snippetsLoadedAt) >= ttl {
+            cachedSnippets = SnippetStore.load()
+            snippetsLoadedAt = now
+        }
+        return cachedSnippets
+    }
+}
+
 /// Injects MacSSH saved Snippets and SSH Connections into TermCompleteKit candidates.
 struct MacSSHCustomCompletionProvider: CustomCompletionProvider {
     func completions(
@@ -54,7 +138,7 @@ struct MacSSHCustomCompletionProvider: CustomCompletionProvider {
         if let cmd = segment.commandName?.lowercased(),
            ["ssh", "scp", "sftp", "rsync"].contains(cmd),
            (segment.effectiveTokens.count >= 2 || segment.isNewToken) {
-            let connections = ConnectionsStore.load()
+            let connections = await MacSSHCompletionStoreCache.shared.connections()
             for conn in connections {
                 let target = conn.username.isEmpty ? conn.host : "\(conn.username)@\(conn.host)"
                 let matchScore = max(
@@ -79,7 +163,7 @@ struct MacSSHCustomCompletionProvider: CustomCompletionProvider {
         // 2. Saved Snippets matching at start of command line
         let trimmedLine = request.rawLine.trimmingCharacters(in: .whitespaces)
         if !trimmedLine.isEmpty && trimmedLine.count >= 2 {
-            let snippets = SnippetStore.load()
+            let snippets = await MacSSHCompletionStoreCache.shared.snippets()
             for snippet in snippets {
                 let titleScore = FuzzyMatcher.score(query: trimmedLine, candidate: snippet.title) ?? -1
                 let cmdScore = FuzzyMatcher.score(query: trimmedLine, candidate: snippet.command) ?? -1
@@ -181,10 +265,12 @@ final class GhosttyCompletionHostAdapter: TerminalCompletionHost {
 @MainActor
 final class TerminalCompletionAttachment {
     private let adapter: GhosttyCompletionHostAdapter
-    private let controller: CompletionSessionController
+    private var controller: CompletionSessionController?
     private weak var surface: GhosttySurfaceView?
     private weak var appSettings: AppSettings?
     private var settingsObserver: NSObjectProtocol?
+    private var initTask: Task<Void, Never>?
+    private var isTornDown = false
 
     init(
         surface: GhosttySurfaceView,
@@ -200,16 +286,12 @@ final class TerminalCompletionAttachment {
             isRemoteSession: isRemoteSession,
             workingDirectoryProvider: workingDirectoryProvider
         )
-        let engine = MacSSHCompletionManager.shared.makeEngine(remoteSFTPViewModel: remoteSFTPViewModel)
-        self.controller = CompletionSessionController(host: adapter, engine: engine)
-        self.controller.isEnabled = settings?.commandCompletionEnabled
-            ?? (UserDefaults.standard.object(forKey: "commandCompletionEnabled") as? Bool ?? true)
 
-        surface.keyEventInterceptor = { [weak controller] _, event in
-            controller?.handleKeyDown(event) ?? false
+        surface.keyEventInterceptor = { [weak self] _, event in
+            self?.controller?.handleKeyDown(event) ?? false
         }
-        surface.onKeyInputCommitted = { [weak controller] _, event in
-            controller?.handleKeyInputCommitted(event)
+        surface.onKeyInputCommitted = { [weak self] _, event in
+            self?.controller?.handleKeyInputCommitted(event)
         }
 
         self.settingsObserver = NotificationCenter.default.addObserver(
@@ -221,37 +303,54 @@ final class TerminalCompletionAttachment {
                 guard let self else { return }
                 let enabled = self.appSettings?.commandCompletionEnabled
                     ?? (UserDefaults.standard.object(forKey: "commandCompletionEnabled") as? Bool ?? true)
-                self.controller.isEnabled = enabled
+                self.controller?.isEnabled = enabled
             }
+        }
+
+        // Open the SQLite completion database off @MainActor so terminal startup and history
+        // restoration never block the UI thread.
+        self.initTask = Task { @MainActor [weak self, weak remoteSFTPViewModel] in
+            let engine = await MacSSHCompletionManager.shared.makeEngineAsync(
+                remoteSFTPViewModel: remoteSFTPViewModel
+            )
+            guard let self, !self.isTornDown, !Task.isCancelled else { return }
+            let created = CompletionSessionController(host: self.adapter, engine: engine)
+            created.isEnabled = self.appSettings?.commandCompletionEnabled
+                ?? (UserDefaults.standard.object(forKey: "commandCompletionEnabled") as? Bool ?? true)
+            self.controller = created
         }
     }
 
     func handleTerminalEvent(_ event: GhosttyTerminalEvent) {
         switch event {
         case .shellEditState(let payload):
-            controller.handleShellEditState(payload: payload)
+            controller?.handleShellEditState(payload: payload)
         case .secureInputChanged(let enabled):
             if enabled {
-                controller.dismiss()
+                controller?.dismiss()
             }
         case .childExited:
-            controller.dismiss()
+            controller?.dismiss()
         default:
             break
         }
     }
 
     func dismiss() {
-        controller.dismiss()
+        controller?.dismiss()
     }
 
     func tearDown() {
+        isTornDown = true
+        initTask?.cancel()
+        initTask = nil
         if let observer = settingsObserver {
             NotificationCenter.default.removeObserver(observer)
             settingsObserver = nil
         }
         surface?.keyEventInterceptor = nil
         surface?.onKeyInputCommitted = nil
-        controller.tearDown()
+        controller?.tearDown()
+        controller = nil
     }
 }

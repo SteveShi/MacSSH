@@ -159,8 +159,10 @@ final class SessionRegistry: @unchecked Sendable {
         rows: UInt16,
         attributes: [String: String]?,
         attachStream: Bool,
-        clientBridge: (any SessionClientBridge)?
-    ) throws -> (summary: DaemonSessionSummary, replayData: Data, session: PTYSession) {
+        clientBridge: (any SessionClientBridge)?,
+        historyTabID: UUID? = nil,
+        historyLineLimit: Int? = nil
+    ) throws -> (summary: DaemonSessionSummary, replayData: Data, session: PTYSession, wasCreated: Bool) {
         let normalizedKey = sessionKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveKey = (normalizedKey?.isEmpty == false) ? normalizedKey : nil
 
@@ -180,7 +182,7 @@ final class SessionRegistry: @unchecked Sendable {
             }
             cancelIdleTimer()
             let summary = existing.makeSummary(isAttached: isSessionAttached(existing.sessionKey))
-            return (summary, existing.replayBuffer, existing)
+            return (summary, existing.replayBuffer, existing, false)
         }
 
         // 2. Enforce session limit
@@ -224,6 +226,18 @@ final class SessionRegistry: @unchecked Sendable {
             queue: queue
         )
 
+        // Seed replayRing with the trailing slice of saved history so subsequent warm reattaches
+        // preserve the restored divider and tail without re-running restore-exec or delaying shell boot.
+        if command == nil, let historyTabID {
+            let effectiveLimit = min(max(historyLineLimit ?? 10_000, 100), 50_000)
+            if let payload = SessionHistoryFormatter.loadFormattedRestorePayload(
+                tabID: historyTabID,
+                lineLimit: effectiveLimit
+            ) {
+                session.seedReplayBuffer(Data(payload.utf8))
+            }
+        }
+
         session.onOutput = { [weak self] sKey, data in
             self?.handleSessionOutput(sessionKey: sKey, data: data)
         }
@@ -243,7 +257,9 @@ final class SessionRegistry: @unchecked Sendable {
 
         cancelIdleTimer()
         let summary = session.makeSummary(isAttached: isSessionAttached(resolvedKey))
-        return (summary, session.replayBuffer, session)
+        // Return empty replayData on cold creation: BridgeRunner writes full history directly to
+        // STDOUT_FILENO while the shell initializes in parallel.
+        return (summary, Data(), session, true)
     }
 
     func listSummaries() -> [DaemonSessionSummary] {

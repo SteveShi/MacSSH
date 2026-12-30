@@ -85,6 +85,12 @@ struct SettingsSearchItem: Identifiable, Hashable {
     static var allItems: [SettingsSearchItem] {
         [
             SettingsSearchItem(
+                id: "general.language",
+                title: String(localized: "Language"),
+                category: .general,
+                keywords: ["language", "locale", "english", "chinese", "中文", "语言", "简体中文"]
+            ),
+            SettingsSearchItem(
                 id: "general.disconnect",
                 title: String(localized: "Confirm before disconnecting"),
                 category: .general,
@@ -137,6 +143,12 @@ struct SettingsSearchItem: Identifiable, Hashable {
                 title: String(localized: "Font Family"),
                 category: .appearance,
                 keywords: ["font", "size", "typography", "nerd", "mono"]
+            ),
+            SettingsSearchItem(
+                id: "terminal.autocomplete",
+                title: String(localized: "Enable Command Autocomplete Popup"),
+                category: .terminal,
+                keywords: ["autocomplete", "completion", "popup", "fig", "suggestions", "自动补全", "补全"]
             ),
             SettingsSearchItem(
                 id: "terminal.shellIntegration",

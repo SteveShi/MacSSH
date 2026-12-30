@@ -345,7 +345,7 @@ private enum MacSSHCLI {
             autostart: true
         )
 
-        guard case .openedOrAttached(let summary, _) = response else {
+        guard case .openedOrAttached(let summary, _, _) = response else {
             throw CLIError.executionFailed("Unexpected response from macsshd.")
         }
 
@@ -605,24 +605,7 @@ private enum MacSSHCLI {
             }
         }
 
-        // Only attach a restore-exec startup command when no explicit command was given;
-        // macsshd ignores `command` if the session is already alive in the daemon.
-        if command == nil,
-           let rawTab = historyTab,
-           let tabUUID = UUID(uuidString: rawTab),
-           let cliPath = DaemonPaths.resolveExecutable(named: "macssh-cli") {
-            var restoreArgs = [
-                cliPath,
-                "restore-exec",
-                "--tab", tabUUID.uuidString,
-                "--limit", String(historyLimit)
-            ]
-            if let shell, !shell.isEmpty {
-                restoreArgs.append(contentsOf: ["--shell", shell])
-            }
-            command = restoreArgs
-        }
-
+        let historyTabUUID = (command == nil) ? historyTab.flatMap(UUID.init(uuidString:)) : nil
         let resolvedKey = sessionKey ?? UUID().uuidString
         try BridgeRunner.run(
             sessionKey: resolvedKey,
@@ -630,7 +613,9 @@ private enum MacSSHCLI {
             cwd: cwd,
             shell: shell,
             command: command,
-            attributes: attributes.isEmpty ? nil : attributes
+            attributes: attributes.isEmpty ? nil : attributes,
+            historyTabID: historyTabUUID,
+            historyLineLimit: historyLimit
         )
     }
 

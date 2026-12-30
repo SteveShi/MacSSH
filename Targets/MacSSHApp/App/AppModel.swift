@@ -1064,6 +1064,17 @@ final class AppModel {
         for tab in localTabs {
             let limit = min(max(settings.scrollbackHistoryLimit, 100), 50_000)
             if let text = tab.surfaceView.readFullVTText(maxLines: limit) ?? tab.surfaceView.readFullText(maxLines: limit) {
+                if !force {
+                    store.saveSnapshotAsync(
+                        tabID: tab.id,
+                        rawText: text,
+                        tabName: tab.name,
+                        quittedAt: now,
+                        connectedAt: tab.connectedAt
+                    )
+                    continue
+                }
+
                 let cleaned = SessionHistoryStore.sanitizeHistoryText(text)
                 let nonEmptyCount = SessionHistoryFormatter.nonEmptyLineCount(in: cleaned)
 

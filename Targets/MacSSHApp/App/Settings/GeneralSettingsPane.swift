@@ -1,13 +1,41 @@
+import AppKit
 import SwiftUI
 
 struct GeneralSettingsPane: View {
     @Bindable var settings: AppSettings
+    let model: AppModel
 
     @State private var availableInputSources: [InputSourceManager.InputSource] = []
     @State private var finderExtensionStatus: FinderExtensionManager.Status = .notInstalled
 
     var body: some View {
         Form {
+            Section {
+                Picker(String(localized: "Language"), selection: $settings.appLanguage) {
+                    ForEach(AppSettings.AppLanguage.allCases) { language in
+                        Text(language.displayName).tag(language)
+                    }
+                }
+
+                if settings.requiresRestartForLanguageChange {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .foregroundStyle(.blue)
+                        Text(String(localized: "Restart MacSSH to apply the new language across all menus and windows."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(String(localized: "Restart Now")) {
+                            relaunchApplication()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            } header: {
+                Text(String(localized: "Language"))
+            }
+
             Section {
                 Toggle(String(localized: "Confirm before disconnecting"), isOn: $settings.confirmBeforeDisconnect)
                 Toggle(String(localized: "Automatically reconnect on failure"), isOn: $settings.autoReconnect)
@@ -99,5 +127,23 @@ struct GeneralSettingsPane: View {
         if enabled {
             NotificationService.shared.requestAuthorizationIfNeeded()
         }
+    }
+
+    private func relaunchApplication() {
+        model.saveLocalSessionsHistory(settings: settings, force: true)
+        model.persistTabs()
+        let bundlePath = Bundle.main.bundleURL.path
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.05; done; /usr/bin/open \"$2\"",
+            "_",
+            String(pid),
+            bundlePath
+        ]
+        try? process.run()
+        NSApp.terminate(nil)
     }
 }

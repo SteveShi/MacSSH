@@ -12,6 +12,49 @@ extension Notification.Name {
 
 @Observable
 final class AppSettings {
+    enum AppLanguage: String, CaseIterable, Identifiable, Codable {
+        case system
+        case english = "en"
+        case simplifiedChinese = "zh-Hans"
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .system:
+                return String(localized: "Follow System")
+            case .english:
+                return "English"
+            case .simplifiedChinese:
+                return "简体中文"
+            }
+        }
+
+        var locale: Locale {
+            switch self {
+            case .system:
+                return .autoupdatingCurrent
+            case .english:
+                return Locale(identifier: "en")
+            case .simplifiedChinese:
+                return Locale(identifier: "zh-Hans")
+            }
+        }
+
+        static func fromAppleLanguages(_ languages: [String]?) -> AppLanguage {
+            guard let first = languages?.first?.lowercased() else {
+                return .system
+            }
+            if first.hasPrefix("zh") {
+                return .simplifiedChinese
+            }
+            if first.hasPrefix("en") {
+                return .english
+            }
+            return .system
+        }
+    }
+
     enum TerminalTheme: String, CaseIterable, Identifiable, Codable {
         case system
         case light
@@ -47,6 +90,7 @@ final class AppSettings {
     }
 
     private enum Keys {
+        static let appLanguage = "appLanguage"
         static let fontSize = "terminalFontSize"
         static let fontName = "terminalFontName"
         static let theme = "terminalTheme"
@@ -78,6 +122,30 @@ final class AppSettings {
         static let keepLocalSessionsAlive = "keepLocalSessionsAlive"
         static let commandCompletionEnabled = "commandCompletionEnabled"
         static let localShellCompletionHookEnabled = "localShellCompletionHookEnabled"
+    }
+
+    let launchLanguage: AppLanguage
+
+    var requiresRestartForLanguageChange: Bool {
+        appLanguage != launchLanguage
+    }
+
+    var appLanguage: AppLanguage {
+        didSet {
+            Self.applyAppleLanguages(appLanguage)
+            save()
+        }
+    }
+
+    static func applyAppleLanguages(_ language: AppLanguage, defaults: UserDefaults = .standard) {
+        switch language {
+        case .system:
+            defaults.removeObject(forKey: "AppleLanguages")
+        case .english:
+            defaults.set(["en"], forKey: "AppleLanguages")
+        case .simplifiedChinese:
+            defaults.set(["zh-Hans"], forKey: "AppleLanguages")
+        }
     }
 
     var fontSize: Double {
@@ -291,8 +359,24 @@ final class AppSettings {
         didSet { save() }
     }
 
+    static func appDomainAppleLanguages(defaults: UserDefaults = .standard) -> [String]? {
+        guard let domainName = Bundle.main.bundleIdentifier, !domainName.isEmpty else {
+            return nil
+        }
+        return defaults.persistentDomain(forName: domainName)?["AppleLanguages"] as? [String]
+    }
+
     init() {
         let defaults = UserDefaults.standard
+        let resolvedLanguage: AppLanguage
+        if let rawLang = defaults.string(forKey: Keys.appLanguage),
+           let parsedLang = AppLanguage(rawValue: rawLang) {
+            resolvedLanguage = parsedLang
+        } else {
+            resolvedLanguage = AppLanguage.fromAppleLanguages(Self.appDomainAppleLanguages(defaults: defaults))
+        }
+        launchLanguage = resolvedLanguage
+        appLanguage = resolvedLanguage
         let savedSize = defaults.double(forKey: Keys.fontSize)
         fontSize = savedSize == 0 ? 13 : savedSize
         fontName = defaults.string(forKey: Keys.fontName) ?? "SF Mono"
@@ -394,6 +478,7 @@ final class AppSettings {
 
     private func save() {
         let defaults = UserDefaults.standard
+        defaults.set(appLanguage.rawValue, forKey: Keys.appLanguage)
         defaults.set(fontSize, forKey: Keys.fontSize)
         defaults.set(fontName, forKey: Keys.fontName)
         defaults.set(theme.rawValue, forKey: Keys.theme)

@@ -540,9 +540,13 @@ public enum UnixSocketWire {
             throw DaemonWireError.connectionFailed("macsshd is not running")
         }
         try spawnDaemonProcess()
-        // Wait up to 3 seconds (30 x 100ms) for the daemon socket to come online
-        for _ in 0..<30 {
-            usleep(100_000)
+        // Wait up to ~3 seconds with fast initial backoff (10ms -> 25ms -> 50ms) so cold starts connect immediately.
+        let retryDelaysUs: [useconds_t] =
+            Array(repeating: 10_000, count: 15) +
+            Array(repeating: 25_000, count: 15) +
+            Array(repeating: 50_000, count: 50)
+        for delayUs in retryDelaysUs {
+            usleep(delayUs)
             if let fd = try tryConnectOnce() {
                 return fd
             }

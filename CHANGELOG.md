@@ -1,3 +1,23 @@
+## [2.6.1] - 2026-12-31
+
+### Added
+- **In-App Language Selector**: Added a native language selector (`Follow System`, `English`, `简体中文`) at the top of **Settings → General**, syncing the app-domain `AppleLanguages` preference (without leaking `NSGlobalDomain`), applying SwiftUI `.environment(\.locale, ...)` across main and settings scenes, indexing language keywords in Settings search, and providing a one-click **Restart Now** action that saves terminal history and tabs before relaunching.
+
+### Fixed
+- **Autocomplete Popup Positioning & Stability (`TermCompleteKit` 1.0.1)**: Replaced stale `NSHostingView.fittingSize` reads and implicit AppKit downward panel resizing (`sizingOptions = []`) with deterministic height metrics and a hysteresis-preserving geometry solver (`CompletionPopupLayout`). The popup now locks above/below placement per cursor row using maximum panel height so candidate count changes never flip or clip behind the macOS Dock, anchors horizontally to the active token start to eliminate per-keystroke jitter, increases local OSC 7502 settle debounce to `35ms` for multi-line/right prompts (Starship/Powerlevel10k), and dismisses cleanly on window resign, resize, or close.
+- **Fast Terminal Session History & Startup Loading**: Eliminated the redundant `macssh-cli restore-exec` child process and double-PTY history pumping on cold daemon starts—`macsshd` now launches the login shell immediately in parallel while `BridgeRunner` writes restored history directly to the terminal and `macsshd` seeds the 256 KiB replay ring for warm reattaches. Replaced `NSRegularExpression` and `O(N²)` leading-blank trimming in `SessionHistoryFormatter` with a single-pass UTF-8 ANSI/OSC scanner, sped up cold `macsshd` autostart polling (`10ms` initial backoff), offloaded non-exit history saves and SQLite completion database warmup off `@MainActor`, added TTL caching for custom snippet/host completion providers, and upgraded `TermCompleteKit` shell history to `(mtime, size)`-cached trailing-256 KiB reads.
+
+---
+
+### Chinese
+### 新增
+- **应用内语言选择器**：在「设置 → 通用」顶部新增语言选择器（跟随系统 / English / 简体中文），仅在应用持久化域同步 `AppleLanguages`（不穿透读取系统 `NSGlobalDomain`），在主窗口与设置窗口注入 `.environment(\.locale, ...)`，支持设置搜索检索，并在切换语言后提供「立即重启」一键保存终端历史与标签页并平滑重启生效。
+
+### 修复
+- **命令补全浮窗位置跳动与遮挡 Dock（升级 `TermCompleteKit` 1.0.1）**：禁用 `NSHostingView` 隐式向下撑开面板（`sizingOptions = []`），改为基于确定性行高与迟滞几何求解器（`CompletionPopupLayout`）精确布局。首次弹出即按最大高度决定上方/下方并在同一光标行锁定方向，彻底消除候选数变化时的上下剧烈跳动与底部探入 Dock；X 轴锚定当前词元起点并锁定，消除逐字横移；本地 OSC 7502 防抖调整为 `35ms` 适配多行与右侧提示符（Starship/Powerlevel10k）重绘，并在窗口失焦、缩放或关闭时自动收起。
+- **终端历史记录与启动加载极速优化**：移除 `macsshd` 冷启动时的额外 `macssh-cli restore-exec` 子进程与双 PTY 串行泵送，改为守护进程立即并行启动登录 Shell 并预置末尾 256 KiB 回放环，`BridgeRunner` 直接将历史写入终端，大幅缩短冷恢复等待；`SessionHistoryFormatter` 用单遍 UTF-8 字节扫描器替换双遍正则与 `O(N²)` 头部空行删除；缩短 `macsshd` 冷启动连接轮询退避至 `10ms`；将非退出历史落盘与 SQLite 补全库初始化移出 `@MainActor`，为自定义主机/代码片段补全增加短 TTL 缓存，并在 `TermCompleteKit` 中改为按 `(mtime, size)` 缓存与尾部 256 KiB 偏移读取 Shell 历史。
+
+---
 ## [2.6.0] - 2026-12-30
 
 ### Added

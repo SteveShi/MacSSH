@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SteveShi/TermCompleteKit.git",
       "state" : {
-        "revision" : "1f5cb25251e5ad3d1cb26af535a244e19fe7bab1",
-        "version" : "1.0.0"
+        "revision" : "d7596f5eb6aa359ed4dca191606069a982e2902b",
+        "version" : "1.0.1"
       }
     }
   ],
