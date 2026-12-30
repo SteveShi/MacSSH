@@ -41,32 +41,30 @@ struct InspectorContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Pure Icon Segmented Pill for Inspector (Berth InspectorRail Parity)
-            HStack(spacing: 2) {
-                ForEach(InspectorTab.allCases) { item in
-                    let isCurrentSelected = selectedTab == item
-                    let isDisabled = target.isLocal && item != .snippets
+            GlassEffectContainer(spacing: 2) {
+                HStack(spacing: 2) {
+                    ForEach(InspectorTab.allCases) { item in
+                        let isCurrentSelected = selectedTab == item
+                        let isDisabled = target.isLocal && item != .snippets
 
-                    Button {
-                        guard !isDisabled else { return }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            selectedTab = item
-                        }
-                    } label: {
-                        Image(systemName: iconName(for: item))
-                            .font(.system(size: 12, weight: isCurrentSelected ? .medium : .regular))
-                            .foregroundStyle(isCurrentSelected ? Color.primary : (isDisabled ? Color.secondary.opacity(0.3) : Color.secondary))
-                            .frame(maxWidth: .infinity, minHeight: 24)
-                            .background {
-                                if isCurrentSelected {
-                                    RaisedCapsule()
-                                        .matchedGeometryEffect(id: "rail-segment", in: segmentNamespace)
-                                }
+                        Button {
+                            guard !isDisabled else { return }
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                selectedTab = item
                             }
-                            .contentShape(Capsule())
+                        } label: {
+                            Image(systemName: iconName(for: item))
+                                .font(.system(size: 12, weight: isCurrentSelected ? .medium : .regular))
+                                .foregroundStyle(isCurrentSelected ? Color.primary : (isDisabled ? Color.secondary.opacity(0.3) : Color.secondary))
+                                .frame(maxWidth: .infinity, minHeight: 24)
+                                .contentShape(Capsule())
+                                .glassEffect(isCurrentSelected ? .regular.interactive() : .identity, in: .capsule)
+                                .glassEffectID(isCurrentSelected ? "rail-segment" : nil, in: segmentNamespace)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .help(isDisabled ? String(localized: "Available for Remote SSH Only") : item.title)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isDisabled)
-                    .help(isDisabled ? String(localized: "Available for Remote SSH Only") : item.title)
                 }
             }
             .padding(3)

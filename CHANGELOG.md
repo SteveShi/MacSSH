@@ -1,3 +1,15 @@
+## [2.5.8] - 2026-12-30
+
+### Changed
+- **Native macOS 26 Liquid Glass Controls**: Migrated floating and navigation chrome—including Toast overlays (`ToastView`), SSH and local floating status bars (`TerminalStatusBar`), sidebar mode switcher (`LiquidGlassIconPicker`), titlebar session tab bar (`TitlebarSessionTabBar`), and inspector segmented picker (`InspectorContentView`)—from hand-drawn capsules and `.ultraThinMaterial` to native SwiftUI `.glassEffect(_:in:)` and `GlassEffectContainer` with `.glassEffectID` morphing. Removed the redundant navigation toolbar glass shell via `.sharedBackgroundVisibility(.hidden)` and decoupled sidebar list row selection (`SidebarSelectionCapsule`) from glass surfaces to preserve content-layer contrast across both dark Slate and light warm-beige themes.
+
+---
+
+### Chinese
+### 变更
+- **原生 macOS 26 Liquid Glass 控件升级**：将悬浮与导航控制层——包括顶部 Toast 提示（`ToastView`）、SSH 与本地底部悬浮状态栏（`TerminalStatusBar`）、侧栏模式切换器（`LiquidGlassIconPicker`）、标题栏会话标签栏（`TitlebarSessionTabBar`）及右侧检查器分段切换器（`InspectorContentView`）——从手绘胶囊与 `.ultraThinMaterial` 迁移至 SwiftUI 原生 `.glassEffect(_:in:)` 与 `GlassEffectContainer`（支持 `.glassEffectID` 液态融合切换）；同时为标题栏导航区补齐 `.sharedBackgroundVisibility(.hidden)` 消除双层玻璃外壳，并将侧栏列表行选中态解耦为非玻璃胶囊（`SidebarSelectionCapsule`），兼顾深色 Slate 与浅色暖米色主题的文字清晰度。
+
+---
 ## [2.5.7] - 2026-12-29
 
 ### Changed

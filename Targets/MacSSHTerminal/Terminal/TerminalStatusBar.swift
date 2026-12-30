@@ -8,6 +8,7 @@ struct TerminalStatusBar: View {
     let status: TerminalSessionViewModel.Status
     let metrics: SystemMetrics
     let connectedAt: Date?
+    // Retained so existing call sites keep compiling; the capsule now renders via native glass.
     var isDarkMode: Bool = true
     var isTerminalRunning: Bool = false
     var programStatusStore: TerminalProgramStatusStore? = nil
@@ -55,21 +56,7 @@ struct TerminalStatusBar: View {
             .lineLimit(1)
             .padding(.horizontal, 14)
             .frame(height: 28)
-            .background(
-                Capsule()
-                    .fill(isDarkMode ? Color(white: 0.12).opacity(0.92) : Color.white.opacity(0.88))
-                    .overlay(
-                        Capsule().stroke(
-                            isDarkMode ? Color.white.opacity(0.08) : Color(red: 215.0 / 255.0, green: 210.0 / 255.0, blue: 200.0 / 255.0),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .shadow(
-                        color: isDarkMode ? Color.black.opacity(0.25) : Color.black.opacity(0.08),
-                        radius: 6,
-                        y: 2
-                    )
-            )
+            .glassEffect(.regular, in: .capsule)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
@@ -256,21 +243,7 @@ struct LocalTerminalStatusBar: View {
             .lineLimit(1)
             .padding(.horizontal, 14)
             .frame(height: 28)
-            .background(
-                Capsule()
-                    .fill(isDarkMode ? Color(white: 0.12).opacity(0.92) : Color.white.opacity(0.88))
-                    .overlay(
-                        Capsule().stroke(
-                            isDarkMode ? Color.white.opacity(0.08) : Color(red: 215.0 / 255.0, green: 210.0 / 255.0, blue: 200.0 / 255.0),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .shadow(
-                        color: isDarkMode ? Color.black.opacity(0.25) : Color.black.opacity(0.08),
-                        radius: 6,
-                        y: 2
-                    )
-            )
+            .glassEffect(.regular, in: .capsule)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)

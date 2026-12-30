@@ -1,5 +1,31 @@
 import SwiftUI
 
+// MARK: - Sidebar Selection Capsule (content layer, never glass)
+
+private struct SidebarSelectionCapsule: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .dark {
+            Capsule()
+                .fill(Color.white.opacity(0.12))
+                .overlay(
+                    Capsule().strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.22), .white.opacity(0.04)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+                )
+        } else {
+            Capsule()
+                .fill(Color.white)
+                .shadow(color: Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
+        }
+    }
+}
+
 // MARK: - Sidebar Host & Local Tab Rows
 
 struct BerthHostRow: View {
@@ -46,7 +72,7 @@ struct BerthHostRow: View {
         .padding(.horizontal, 8)
         .background {
             if isSelected {
-                RaisedCapsule()
+                SidebarSelectionCapsule()
             } else if hovering {
                 Capsule().fill(Color.primary.opacity(0.05))
             }
@@ -108,7 +134,7 @@ struct BerthLocalTabRow: View {
         .padding(.horizontal, 8)
         .background {
             if isSelected {
-                RaisedCapsule()
+                SidebarSelectionCapsule()
             } else if hovering {
                 Capsule().fill(Color.primary.opacity(0.05))
             }

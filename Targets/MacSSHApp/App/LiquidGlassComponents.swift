@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 // MARK: - Pressable Icon Style
 
@@ -11,38 +10,6 @@ struct PressableIconStyle: ButtonStyle {
     }
 }
 
-// MARK: - Raised Capsule (Single Layer Clean Glass)
-
-/// 浮起材质胶囊: 浅色模式为纯白浮起胶囊(带柔和微投影)，深色模式为单层通透玻璃
-struct RaisedCapsule: View {
-    var isDark: Bool? = nil
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var effectiveIsDark: Bool {
-        isDark ?? (colorScheme == .dark)
-    }
-
-    var body: some View {
-        if effectiveIsDark {
-            Capsule()
-                .fill(Color.white.opacity(0.12))
-                .overlay(
-                    Capsule().strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.22), .white.opacity(0.04)],
-                            startPoint: .top, endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
-                )
-        } else {
-            Capsule()
-                .fill(Color.white)
-                .shadow(color: Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
-        }
-    }
-}
-
 // MARK: - Liquid Glass Icon-Only Picker (for Sidebar Mode Switcher)
 
 struct LiquidGlassIconPicker<T: Hashable>: View {
@@ -51,28 +18,26 @@ struct LiquidGlassIconPicker<T: Hashable>: View {
     @Namespace private var segmentNamespace
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items, id: \.tag) { item in
-                let isSelected = selection == item.tag
-                Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        selection = item.tag
-                    }
-                } label: {
-                    Image(systemName: item.icon)
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .frame(width: 28, height: 22)
-                        .background {
-                            if isSelected {
-                                RaisedCapsule()
-                                    .matchedGeometryEffect(id: "icon-segment", in: segmentNamespace)
-                            }
+        GlassEffectContainer(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(items, id: \.tag) { item in
+                    let isSelected = selection == item.tag
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            selection = item.tag
                         }
-                        .contentShape(Capsule())
+                    } label: {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                            .frame(width: 28, height: 22)
+                            .contentShape(Capsule())
+                            .glassEffect(isSelected ? .regular.interactive() : .identity, in: .capsule)
+                            .glassEffectID(isSelected ? "icon-segment" : nil, in: segmentNamespace)
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.help)
                 }
-                .buttonStyle(.plain)
-                .help(item.help)
             }
         }
         .padding(2.5)
@@ -92,71 +57,86 @@ struct TitlebarSessionTabBar: View {
     var onAdd: () -> Void
     @State private var hoveredTabID: UUID?
     @State private var dropTargetTabID: UUID?
+    @Namespace private var tabGlassNamespace
+
+    private var activeTabKey: String {
+        if isLocalMode {
+            return model.selectedLocalTabID?.uuidString ?? ""
+        }
+        return model.selectedTabID?.uuidString ?? ""
+    }
+
+    @ViewBuilder
+    private var tabChips: some View {
+        if isLocalMode {
+            ForEach(model.localTabs) { tab in
+                let isSelected = model.selectedLocalTabID == tab.id
+                tabChip(
+                    id: tab.id,
+                    title: tab.name,
+                    isSelected: isSelected,
+                    isConnected: tab.isTerminalActive,
+                    canClose: model.localTabs.count > 1,
+                    programStatusStore: tab.programStatusStore,
+                    onSelect: {
+                        model.sidebarSelection = .localTab(tab.id)
+                    },
+                    onClose: {
+                        model.removeLocalTab(tab.id)
+                    },
+                    onReorder: { fromID in
+                        model.moveLocalTab(fromID: fromID, toID: tab.id)
+                    }
+                )
+            }
+        } else if model.openTabs.isEmpty {
+            if let conn = model.selectedConnection {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.secondary.opacity(0.5))
+                        .frame(width: 5.5, height: 5.5)
+                    Text(conn.name)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
+        } else {
+            ForEach(model.openTabs) { tab in
+                let isSelected = (model.selectedTabID == tab.id) && (model.sidebarSelection == .connection(tab.connection.id))
+                let isConnected = (tab.terminalModel.status == .connected) || tab.isTerminalActive
+                tabChip(
+                    id: tab.id,
+                    title: tab.title,
+                    isSelected: isSelected,
+                    isConnected: isConnected,
+                    canClose: true,
+                    programStatusStore: tab.programStatusStore,
+                    onSelect: {
+                        model.selectedTabID = tab.id
+                        model.sidebarSelection = .connection(tab.connection.id)
+                    },
+                    onClose: {
+                        model.requestCloseTab(tab.id, settings: settings)
+                    },
+                    onReorder: { fromID in
+                        model.moveOpenTab(fromID: fromID, toID: tab.id)
+                    }
+                )
+            }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 2) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    if isLocalMode {
-                        ForEach(model.localTabs) { tab in
-                            let isSelected = model.selectedLocalTabID == tab.id
-                            tabChip(
-                                id: tab.id,
-                                title: tab.name,
-                                isSelected: isSelected,
-                                isConnected: tab.isTerminalActive,
-                                canClose: model.localTabs.count > 1,
-                                programStatusStore: tab.programStatusStore,
-                                onSelect: {
-                                    model.sidebarSelection = .localTab(tab.id)
-                                },
-                                onClose: {
-                                    model.removeLocalTab(tab.id)
-                                },
-                                onReorder: { fromID in
-                                    model.moveLocalTab(fromID: fromID, toID: tab.id)
-                                }
-                            )
-                        }
-                    } else {
-                        if model.openTabs.isEmpty {
-                            if let conn = model.selectedConnection {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(Color.secondary.opacity(0.5))
-                                        .frame(width: 5.5, height: 5.5)
-                                    Text(conn.name)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Color.secondary)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                            }
-                        } else {
-                            ForEach(model.openTabs) { tab in
-                                let isSelected = (model.selectedTabID == tab.id) && (model.sidebarSelection == .connection(tab.connection.id))
-                                let isConnected = (tab.terminalModel.status == .connected) || tab.isTerminalActive
-                                tabChip(
-                                    id: tab.id,
-                                    title: tab.title,
-                                    isSelected: isSelected,
-                                    isConnected: isConnected,
-                                    canClose: true,
-                                    programStatusStore: tab.programStatusStore,
-                                    onSelect: {
-                                        model.selectedTabID = tab.id
-                                        model.sidebarSelection = .connection(tab.connection.id)
-                                    },
-                                    onClose: {
-                                        model.requestCloseTab(tab.id, settings: settings)
-                                    },
-                                    onReorder: { fromID in
-                                        model.moveOpenTab(fromID: fromID, toID: tab.id)
-                                    }
-                                )
-                            }
-                        }
+                GlassEffectContainer(spacing: 2) {
+                    HStack(spacing: 2) {
+                        tabChips
                     }
+                    .padding(.vertical, 1)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.85), value: activeTabKey)
                 }
             }
 
@@ -218,17 +198,19 @@ struct TitlebarSessionTabBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
         .background {
-            if isSelected {
-                RaisedCapsule()
-            } else if isDropTarget {
-                Capsule().fill(Color.accentColor.opacity(0.2))
-                    .overlay(Capsule().stroke(Color.accentColor, lineWidth: 1))
-            } else if isHovered {
-                Capsule().fill(Color.primary.opacity(0.04))
+            if !isSelected {
+                if isDropTarget {
+                    Capsule().fill(Color.accentColor.opacity(0.2))
+                        .overlay(Capsule().stroke(Color.accentColor, lineWidth: 1))
+                } else if isHovered {
+                    Capsule().fill(Color.primary.opacity(0.04))
+                }
             }
         }
-        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+        .glassEffect(isSelected ? .regular.interactive() : .identity, in: .capsule)
+        .glassEffectID(isSelected ? "active-tab" : nil, in: tabGlassNamespace)
         .contentShape(Capsule())
         .onTapGesture { onSelect() }
         .onHover { hovering in
@@ -248,7 +230,7 @@ struct TitlebarSessionTabBar: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(RaisedCapsule())
+            .glassEffect(.regular, in: .capsule)
         }
         .dropDestination(for: String.self) { items, _ in
             guard let fromIDStr = items.first,

@@ -50,12 +50,7 @@ struct ToastOverlayView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 5)
+        .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.top, 12)
         .onHover { hovering in
             isHovered = hovering

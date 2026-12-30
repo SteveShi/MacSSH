@@ -272,6 +272,7 @@ struct ContentView: View {
                         }
                     )
                 }
+                .sharedBackgroundVisibility(.hidden)
                 if #available(macOS 26.0, *) {
                     ToolbarSpacer(.flexible)
                 }
