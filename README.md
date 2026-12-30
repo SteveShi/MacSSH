@@ -6,7 +6,7 @@
 
 `MacSSH` is a modern, fast, and native **SSH, SFTP, and Local Terminal client** handcrafted for macOS.
 
-Built entirely with SwiftUI and Swift 6 strict concurrency, it features Metal-accelerated terminal rendering powered by the Ghostty emulator engine (`MactermKit`), robust SSH2 session handling via an isolated SPM package (`SSH2Kit`), and a persistent background terminal helper (`macsshd`) paired with a native command-line interface (`macssh-cli` / `macssh`).
+Built entirely with SwiftUI and Swift 6 strict concurrency for **macOS 26**, it features Metal-accelerated terminal rendering powered by the Ghostty emulator engine (`MactermKit`), robust SSH2 session handling via an isolated SPM package (`SSH2Kit`), cursor-following Liquid Glass command autocomplete (`TermCompleteKit`), a sandboxed Finder Sync Extension (`MacSSHFinderExtension`), and a persistent background terminal helper (`macsshd`) paired with a native command-line interface (`macssh-cli` / `macssh`).
 
 ---
 
@@ -14,60 +14,73 @@ Built entirely with SwiftUI and Swift 6 strict concurrency, it features Metal-ac
 
 To deliver non-blocking responsiveness, resilient background task persistence, and clean module boundaries, `MacSSH` implements a **Multi-Channel & Client–Daemon Architecture**:
 
-1. **Interactive Terminal Channel (PTY)**: Drives the interactive shell session via Ghostty and macOS native `/usr/bin/ssh` (or expect scripts for stored credentials), rendering directly on the Metal GPU with full ANSI TrueColor, IME input support, and semantic Shell Integration (OSC 7 / OSC 133 / OSC 2).
-2. **Persistent Terminal Helper Daemon (`macsshd`)**: An on-demand background daemon that owns native POSIX pseudo-terminals (`forkpty` + `execve`). Detaches sessions when MacSSH quits (`Cmd+Q`) or updates via Sparkle, maintaining unbroken execution for dev servers, build tasks, and background jobs.
-3. **Transparent PTY Bridge & CLI (`macssh-cli` / `macssh`)**: A dual-purpose binary that bridges `GhosttySurfaceView` with `macsshd` in `cfmakeraw` mode, while exposing a powerful command-line interface for scripts, Raycast/Alfred, and AI coding agents.
-4. **Auxiliary Telemetry & SFTP Channel**: A dedicated Swift actor-isolated `SSHSession` and `SFTPService` via `SSH2Kit` (wrapping `libssh2` and `AWS-LC`), providing background directory navigation, file transfers, and real-time host metric polling without interfering with interactive terminal PTY traffic.
+1. **Interactive Terminal Channel (PTY)**: Drives the interactive shell session via Ghostty and macOS native `/usr/bin/ssh` (with one-shot OpenSSH `SSH_ASKPASS` helpers for Keychain-stored passwords), rendering directly on the Metal GPU with full ANSI TrueColor, IME input support, semantic Shell Integration (OSC 7 / OSC 133 / OSC 2), and cursor-following command autocomplete (OSC 7502).
+2. **Persistent Terminal Helper Daemon (`macsshd`)**: An on-demand background daemon that owns native POSIX pseudo-terminals (`forkpty` + `execve`), supports binary mismatch detection and one-click restart, and pairs a 256 KiB live replay ring with persistent disk scrollback history for seamless cold and warm session restoration.
+3. **Transparent PTY Bridge & CLI (`macssh-cli` / `macssh`)**: A dual-purpose binary that bridges `GhosttySurfaceView` with `macsshd` in `cfmakeraw` mode (writing CRLF-normalized cold history directly while the login shell boots in parallel), while exposing a powerful command-line interface for scripts, Raycast/Alfred, and AI coding agents.
+4. **Auxiliary Telemetry, SFTP & Completion Services**: Dedicated Swift actor-isolated `SSHSession` and `SFTPService` via `SSH2Kit` (wrapping `libssh2` and `AWS-LC`) handle directory browsing, file transfers, live remote SFTP path completions, and real-time host metrics without interfering with interactive terminal PTY traffic, alongside offline Fig CLI spec matching via `TermCompleteKit`.
 
 ```mermaid
 flowchart TB
-    subgraph UI_Layer["MacSSH UI & View Layer (SwiftUI)"]
-        MainWindow["Main Window & Tab Bar"]
+    subgraph Entry_Layer["System Entry & UI Layer (SwiftUI · macOS 26 Liquid Glass)"]
+        FinderExt["MacSSHFinderExtension / NSServices (Open in MacSSH)"]
+        MainWindow["Main Window & Titlebar Tab Bar"]
         LocalView["LocalTerminalView (Tabs & Split Panes)"]
-        SettingsView["SettingsView (Themes, CLI & Appearance)"]
+        CompletionUI["TermCompleteKit Popup (Cursor-Following Liquid Glass)"]
+        SettingsView["Sidebar Settings (Search, Language, Themes & CLI)"]
         Inspector["Right Inspector (SFTP & Telemetry Panels)"]
     end
 
-    subgraph State_Layer["Core State & Business Logic (@Observable)"]
-        AppModel["AppModel (Global Navigation & State)"]
+    subgraph State_Layer["Core State & Services (@Observable)"]
+        AppModel["AppModel (Global Navigation, URL Routing & Lifecycle)"]
         SessionTab["SessionTab (SSH) / LocalTerminalTab (Local)"]
-        DaemonClient["DaemonClient (IPC Controller)"]
-        SFTPVM["SFTPViewModel (Directory Navigator)"]
+        CompletionBridge["TerminalCompletionAttachment & MacSSHCompletionManager"]
+        HistoryStore["SessionHistoryStore / Formatter (CRLF-Safe VT Disk Cache)"]
+        DaemonClient["DaemonClient (IPC & Binary Mismatch Detection)"]
+        SFTPVM["SFTPViewModel (Directory Navigator & Remote Paths)"]
         MonitorVM["TerminalSessionViewModel (Host Telemetry)"]
     end
 
     subgraph Terminal_Bridge["PTY Bridge & CLI Layer"]
-        Bridge["macssh-cli bridge (Raw PTY Mode)"]
-        CLI["macssh CLI (list / capture / send / new / kill)"]
+        Bridge["macssh-cli bridge (Raw PTY + Direct CRLF History)"]
+        CLI["macssh CLI (list / capture / send / new / kill / restart-daemon)"]
     end
 
     subgraph Daemon_Core["macsshd (Background Terminal Helper Daemon)"]
-        Server["DaemonServer (macsshd.sock, 0700/0600)"]
+        Server["DaemonServer (macsshd.sock, 0700/0600 + Token Auth)"]
         Registry["SessionRegistry (Active / Detached Sessions)"]
         PTYSession["PTYSession (forkpty + 256KiB Replay Buffer)"]
     end
 
-    subgraph Execution_Targets["Process Execution Targets"]
-        LocalShell["Persistent Local Shells (zsh / bash / dev servers)"]
-        NativeSSH["macOS /usr/bin/ssh (Interactive Remote Shell)"]
+    subgraph Execution_Targets["Execution Targets & Offline Data"]
+        LocalShell["Local Shells (zsh / bash / fish + OSC 7502 Hook)"]
+        NativeSSH["macOS /usr/bin/ssh (One-Shot SSH_ASKPASS)"]
         SSH2Actor["SSH2Kit Actors (libssh2 SFTP & Telemetry)"]
+        SpecDB["Offline Fig Spec SQLite DB & Shell History"]
     end
 
-    %% UI to State
+    %% UI & Entry to State
+    FinderExt -->|"macssh://open-local"| AppModel
     MainWindow --> AppModel
     LocalView --> AppModel
     SettingsView --> DaemonClient
     Inspector --> SFTPVM
     Inspector --> MonitorVM
+    CompletionUI <--> CompletionBridge
 
-    %% State to Terminal Bridge & Surface
+    %% State to Bridge, History & Completion
     AppModel --> SessionTab
+    AppModel <--> HistoryStore
     SessionTab -->|"Local Tabs"| Bridge
     SessionTab -->|"SSH Tabs"| NativeSSH
+    SessionTab <-->|"OSC 7502 & Key Hooks"| CompletionBridge
+    CompletionBridge --> SpecDB
+    CompletionBridge -->|"Remote Paths"| SFTPVM
     DaemonClient <-->|"Control Socket"| Server
     CLI <-->|"Command IPC"| Server
 
-    %% Bridge to Daemon
+    %% Bridge & Daemon
+    HistoryStore -.->|"Cold Restore / Seed"| Bridge
+    HistoryStore -.->|"Warm Replay Seed"| Registry
     Bridge <-->|"Streaming IPC"| Server
     Server --> Registry --> PTYSession --> LocalShell
 
@@ -112,7 +125,8 @@ sudo ln -sf "/Applications/MacSSH.app/Contents/MacOS/macssh-cli" /usr/local/bin/
 | `macssh new [--name] [--cwd] [-- cmd]` | Create a persistent background session | `macssh new --name "Build" --cwd ~/Repo` |
 | `macssh kill <target>` | Terminate a running session (`SIGHUP` → `SIGKILL`) | `macssh kill 1` |
 | `macssh detach <target>` | Detach attached clients without stopping session | `macssh detach 1` |
-| `macssh status` | Check daemon PID, version, and active session count | `macssh status` |
+| `macssh status` | Check daemon PID, protocol version, binary mismatch state, and active session count | `macssh status` |
+| `macssh restart-daemon` | Gracefully restart `macsshd` to apply app bundle updates and macOS permissions | `macssh restart-daemon` |
 | `macssh ssh <[user@]host[:port]>` | Open or focus an SSH connection in MacSSH | `macssh ssh root@example.com` |
 
 #### Key Vocabulary for `macssh send`
@@ -147,10 +161,15 @@ macssh send 1 key C-c
 ## ✨ Core Features
 
 - ⚡ **Metal-Accelerated VT (Ghostty 1.4.0)**: Powered by Ghostty v1.4.0 with 120Hz VSYNC-synchronized rendering, sub-millisecond latency, lossless scrollback compression, Mode 2031 color scheme synchronization, and OSC 8 link hover previews.
+- 💎 **Native macOS 26 Liquid Glass UI**: Floating status bars, toasts, sidebar mode switchers, titlebar session tab bars, and inspector controls built with native SwiftUI `.glassEffect(_:in:)` and `GlassEffectContainer`.
+- 🧠 **Cursor-Following Command Autocomplete (`TermCompleteKit`)**: Native Liquid Glass suggestion popup for both local terminals and remote SSH sessions. Combines an offline SQLite database of 700+ MIT-licensed Fig CLI specs (45,000+ subcommands, 115,000+ options) with local filesystem, Git, Docker, `package.json`, `Makefile`, `~/.ssh/config`, shell history, MacSSH snippets, saved SSH hosts, and live remote SFTP directory paths—backed by zero-fork zsh/bash/fish OSC 7502 integration, automatic silence during alt-screen TUIs / password prompts / CJK IME preedit, and one-click SHA-256 verified updates in **Settings → Terminal**.
+- 📂 **Finder "Open in MacSSH" Integration**: Sandboxed Finder Sync Extension (`MacSSHFinderExtension`) for top-level right-click menus on folders and Finder backgrounds, backed by native macOS Services ("Services → Open in MacSSH"), folder "Open With", and Dock drag-and-drop.
+- 🕰️ **Daemon-Compatible Local Terminal History**: Automatically persists local terminal VT scrollback across app restarts, daemon restarts, and reboots with fast UTF-8 CRLF-safe parsing, raw-mode CRLF restoration, and zero-overhead parallel shell startup.
+- 🌐 **Native Sidebar Settings & In-App Language Switcher**: System Settings–style sidebar navigation with instant search, plus an in-app language selector (`Follow System`, `English`, `简体中文`) with one-click graceful restart.
 - 🚦 **Program Status Protocol (OSC 7501 & OSC 9;4)**: Real-time sidebar badges, progress indicators, and native Toast alerts when CLI tools or AI coding agents finish, error, or wait for input.
 - 🧊 **Background Tab GPU Resource Release**: Inactive terminal tabs automatically release Metal textures and framebuffers via `setOccluded`, restoring rendering in under 1ms when switched back.
-- 🛡️ **Client–Daemon Session Persistence (`macsshd`)**: Local terminal sessions run in the background. App quit or Sparkle update detaches sessions without killing processes; reattach restores full 256 KiB screen state.
-- 💻 **Automation CLI (`macssh`)**: Comprehensive command-line control for listing, capturing headless terminal output, sending keystrokes, and spawning sessions.
+- 🛡️ **Client–Daemon Session Persistence (`macsshd`)**: Local terminal sessions run in the background with binary mismatch detection and one-click restart in **Settings → Terminal** (or `macssh restart-daemon`); warm reattach replays the full 256 KiB screen state.
+- 💻 **Automation CLI (`macssh`)**: Comprehensive command-line control for listing, capturing headless terminal output, sending keystrokes, spawning sessions, and restarting `macsshd`.
 - 📦 **Background Sessions UI**: One-click "Detach Tab to Background" (`Cmd+Shift+D`), toolbar "Background Sessions" menu with live process badges, and instant reattachment.
 - 🎨 **Curated Theme Ecosystem**: 110+ curated color schemes (Tokyo Night, Catppuccin, Dracula, Nord, Gruvbox, One Dark, Solarized, Warm Beige Cream, and Slate Dark) with adaptive Dark/Light system pairing and instant live reloading.
 - 🪄 **Native Shell Integration & Productivity HUD**:
@@ -161,7 +180,7 @@ macssh send 1 key C-c
 - 📊 **Real-time Host System Monitoring**: Full-width capsule progress indicators for CPU, memory, swap, disk, network throughput, and load averages.
 - 📁 **Visual SFTP Inspector**: Integrated sidebar file manager supporting recursive transfers, drag-and-drop uploads, and directory navigation.
 - 🛡️ **Dual-Channel Concurrency Isolation**: Built on Swift 6 strict concurrency, completely separating interactive terminal PTY traffic from background SFTP and telemetry tasks.
-- 🔑 **Keychain Security & Robust Key Handling**: Seamless `.pub` to private key resolution, secure macOS Keychain integration, and StrictHostKeyChecking trust prompts.
+- 🔑 **Keychain Security & Robust Key Handling**: Seamless `.pub` to private key resolution, secure macOS Keychain integration, one-shot `SSH_ASKPASS` password helpers, and StrictHostKeyChecking trust prompts.
 - 🔄 **Sparkle 2.x Auto-Updates**: Secure, seamless in-app update checks signed with EdDSA keys.
 
 ---
@@ -170,8 +189,8 @@ macssh send 1 key C-c
 
 ### Prerequisites
 
-1. **macOS 15.0+** running on Apple Silicon (`arm64`).
-2. **Xcode 16+** with macOS SDK.
+1. **macOS 26.0+** running on Apple Silicon (`arm64`).
+2. **Xcode 26+** with macOS 26 SDK and Swift 6.0+.
 3. **Tuist**: Ensure Tuist is installed (`mise install tuist` or `curl -fsSL https://get.tuist.io | bash`).
 
 ### Generating & Building Project
@@ -192,4 +211,4 @@ xcodebuild -workspace MacSSH.xcworkspace -scheme MacSSH -configuration Debug bui
 
 ## 📄 License
 
-`MacSSH` is released under the [MIT License](LICENSE).
+`MacSSH` is released under the [MIT + No Capture License (MITNC-1.1)](LICENSE).

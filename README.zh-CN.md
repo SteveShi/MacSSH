@@ -6,7 +6,7 @@
 
 `MacSSH` 是一款专为 macOS 精心打造的原生现代 **SSH、SFTP 与本地终端客户端**。
 
-应用全量基于 SwiftUI 与 Swift 6 严格并发模型构建，借助 Ghostty 终端核心引擎（`MactermKit`）实现丝滑的 Metal GPU 硬件加速渲染，通过独立的 Swift Package 模块（`SSH2Kit`）保障高并发 SSH2 会话的稳定性与安全性，并内置常驻终端助手守护进程（`macsshd`）与原生命令行控制工具（`macssh-cli` / `macssh`）。
+应用面向 **macOS 26** 全量基于 SwiftUI 与 Swift 6 严格并发模型构建，借助 Ghostty 终端核心引擎（`MactermKit`）实现丝滑的 Metal GPU 硬件加速渲染，通过独立的 Swift Package 模块（`SSH2Kit`）保障高并发 SSH2 会话的稳定性与安全性，集成跟随光标的 Liquid Glass 命令自动补全浮窗（`TermCompleteKit`）与访达右键扩展（`MacSSHFinderExtension`），并内置常驻终端助手守护进程（`macsshd`）与原生命令行控制工具（`macssh-cli` / `macssh`）。
 
 ---
 
@@ -14,64 +14,77 @@
 
 为了杜绝后台网络阻塞导致终端卡顿、保障本地长任务后台保活并保持极高的系统可靠性，`MacSSH` 采用独创的 **多通道解耦与 Client–Daemon 架构**：
 
-1. **主终端交互通道（PTY）**：直接通过 Ghostty 引擎运行 macOS 原生 `/usr/bin/ssh`（或用于持久化密码认证的 expect 脚本），依托 Metal GPU 进行硬件渲染，完整支持 ANSI TrueColor（真彩色）、原生中文/日文输入法（IME）以及语义化 Shell Integration（OSC 7 / OSC 133 / OSC 2）。
-2. **常驻终端助手守护进程（`macsshd`）**：由独立后台守护进程直接持有并管理原生 POSIX 伪终端（`forkpty` + `execve`）。当用户退出 MacSSH（`Cmd+Q`）或通过 Sparkle 自动更新重启时，仅执行无损解绑（Detach），开发服务器、编译任务及长脚本在后台保持无中断运行。
-3. **透明 PTY 桥接器与命令行工具（`macssh-cli` / `macssh`）**：双模可执行文件，一方面在 `GhosttySurfaceView` 内部以 `cfmakeraw` 模式流式桥接 `macsshd`，另一方面对外暴露强大的命令行控制接口，方便外部脚本、Raycast/Alfred 及 AI Agent 编程调用。
-4. **辅助服务通道（后台遥测与 SFTP）**：由 `SSH2Kit`（静态封装 `libssh2` 与 `AWS-LC`）提供基于 Swift Actor 隔离的 `SSHSession` 与 `SFTPService`，在后台独立执行多级目录遍历、文件传输与主机性能指标实时采集，彻底避免与主终端交互流量产生争抢。
+1. **主终端交互通道（PTY）**：直接通过 Ghostty 引擎运行 macOS 原生 `/usr/bin/ssh`（钥匙串密码通过一次性 OpenSSH `SSH_ASKPASS` 辅助脚本注入），依托 Metal GPU 进行硬件渲染，完整支持 ANSI TrueColor（真彩色）、原生中文/日文输入法（IME）、语义化 Shell Integration（OSC 7 / OSC 133 / OSC 2）以及基于 OSC 7502 的实时命令补全同步。
+2. **常驻终端助手守护进程（`macsshd`）**：由独立后台守护进程直接持有并管理原生 POSIX 伪终端（`forkpty` + `execve`），支持二进制版本不一致检测与一键重启，并结合 256 KiB 内存回放环与磁盘滚屏历史实现冷/热启动无缝恢复。
+3. **透明 PTY 桥接器与命令行工具（`macssh-cli` / `macssh`）**：双模可执行文件，一方面在 `GhosttySurfaceView` 内部以 `cfmakeraw` 模式流式桥接 `macsshd`（冷启动时在登录 Shell 并行初始化的同时直接以 CRLF 写出历史记录），另一方面对外暴露强大的命令行控制接口，方便外部脚本、Raycast/Alfred 及 AI Agent 编程调用。
+4. **辅助服务通道（后台遥测、SFTP 与补全服务）**：由 `SSH2Kit`（静态封装 `libssh2` 与 `AWS-LC`）提供基于 Swift Actor 隔离的 `SSHSession` 与 `SFTPService`，在后台独立执行多级目录遍历、文件传输、远端 SFTP 路径实时补全与主机性能指标采集，彻底避免与主终端交互流量产生争抢；同时由 `TermCompleteKit` 提供离线 Fig 命令库检索。
 
 ```mermaid
 flowchart TB
-    subgraph UI_Layer["MacSSH 视图层 (SwiftUI)"]
-        MainWindow["主窗口与标签栏 (Tabs & Split)"]
+    subgraph Entry_Layer["系统入口与视图层 (SwiftUI · macOS 26 Liquid Glass)"]
+        FinderExt["MacSSHFinderExtension / 系统服务 (在 MacSSH 中打开)"]
+        MainWindow["主窗口与标题栏标签栏 (Tabs & Split)"]
         LocalView["本地终端视图 (LocalTerminalView)"]
-        SettingsView["SettingsView (外观、CLI 与主题配置)"]
+        CompletionUI["TermCompleteKit 命令补全浮窗 (Liquid Glass)"]
+        SettingsView["侧边栏设置 (搜索、语言、外观与 CLI)"]
         Inspector["右侧检查器 (SFTP 与系统指标面板)"]
     end
 
-    subgraph State_Layer["核心状态与业务逻辑层 (@Observable)"]
-        AppModel["AppModel (全局导航与连接中心)"]
+    subgraph State_Layer["核心状态与服务层 (@Observable)"]
+        AppModel["AppModel (全局导航、URL 路由与生命周期)"]
         SessionTab["SessionTab (SSH) / LocalTerminalTab (本地)"]
-        DaemonClient["DaemonClient (IPC 控制客户端)"]
-        SFTPVM["SFTPViewModel (工作目录导航器)"]
+        CompletionBridge["TerminalCompletionAttachment & MacSSHCompletionManager"]
+        HistoryStore["SessionHistoryStore / Formatter (CRLF 兼容 VT 历史)"]
+        DaemonClient["DaemonClient (IPC 控制与版本一致检测)"]
+        SFTPVM["SFTPViewModel (目录导航与远端路径补全)"]
         MonitorVM["TerminalSessionViewModel (系统指标解析)"]
     end
 
     subgraph Terminal_Bridge["PTY 桥接与命令行层"]
-        Bridge["macssh-cli bridge (原始 PTY 模式)"]
-        CLI["macssh CLI (list / capture / send / new / kill)"]
+        Bridge["macssh-cli bridge (Raw PTY + 直写 CRLF 历史)"]
+        CLI["macssh CLI (list / capture / send / new / kill / restart-daemon)"]
     end
 
     subgraph Daemon_Core["macsshd (后台终端助手守护进程)"]
-        Server["DaemonServer (macsshd.sock, 0700/0600)"]
+        Server["DaemonServer (macsshd.sock, 0700/0600 + Token 鉴权)"]
         Registry["SessionRegistry (活跃 / 挂起会话池)"]
-        PTYSession["PTYSession (forkpty + 256KiB Replay Buffer)"]
+        PTYSession["PTYSession (forkpty + 256KiB 回放缓冲)"]
     end
 
-    subgraph Execution_Targets["底层进程执行目标"]
-        LocalShell["常驻本地 Shell (zsh / bash / dev servers)"]
-        NativeSSH["macOS /usr/bin/ssh (原生 SSH 交互进程)"]
+    subgraph Execution_Targets["底层进程与离线数据源"]
+        LocalShell["本地 Shell (zsh / bash / fish + OSC 7502 钩子)"]
+        NativeSSH["macOS /usr/bin/ssh (一次性 SSH_ASKPASS)"]
         SSH2Actor["SSH2Kit Actors (libssh2 辅助通道)"]
+        SpecDB["离线 Fig 命令库 SQLite 与 Shell 历史"]
     end
 
-    %% UI to State
+    %% 入口与视图到状态层
+    FinderExt -->|"macssh://open-local"| AppModel
     MainWindow --> AppModel
     LocalView --> AppModel
     SettingsView --> DaemonClient
     Inspector --> SFTPVM
     Inspector --> MonitorVM
+    CompletionUI <--> CompletionBridge
 
-    %% State to Terminal Bridge & Surface
+    %% 状态层到桥接、历史与补全
     AppModel --> SessionTab
+    AppModel <--> HistoryStore
     SessionTab -->|"本地标签"| Bridge
     SessionTab -->|"SSH 标签"| NativeSSH
+    SessionTab <-->|"OSC 7502 与按键拦截"| CompletionBridge
+    CompletionBridge --> SpecDB
+    CompletionBridge -->|"远端路径"| SFTPVM
     DaemonClient <-->|"控制套接字"| Server
     CLI <-->|"命令 IPC"| Server
 
-    %% Bridge to Daemon
+    %% 桥接与守护进程
+    HistoryStore -.->|"冷启动直写"| Bridge
+    HistoryStore -.->|"热重连预置"| Registry
     Bridge <-->|"流式 IPC"| Server
     Server --> Registry --> PTYSession --> LocalShell
 
-    %% Remote Aux Channel
+    %% 远端辅助通道
     SFTPVM --> SSH2Actor
     MonitorVM --> SSH2Actor
 ```
@@ -112,7 +125,8 @@ sudo ln -sf "/Applications/MacSSH.app/Contents/MacOS/macssh-cli" /usr/local/bin/
 | `macssh new [--name] [--cwd] [-- cmd]` | 在后台创建常驻终端会话 | `macssh new --name "Build" --cwd ~/Repo` |
 | `macssh kill <target>` | 终止运行中的会话 (`SIGHUP` → `SIGKILL`) | `macssh kill 1` |
 | `macssh detach <target>` | 断开已挂载的客户端连接，会话保留后台运行 | `macssh detach 1` |
-| `macssh status` | 检查守护进程 PID、协议版本与活跃会话数 | `macssh status` |
+| `macssh status` | 检查守护进程 PID、协议版本、二进制过期状态与活跃会话数 | `macssh status` |
+| `macssh restart-daemon` | 平滑重启 `macsshd`，应用新版本与最新 macOS 隐私权限 | `macssh restart-daemon` |
 | `macssh ssh <[user@]host[:port]>` | 在 MacSSH 中快速唤起或聚焦指定 SSH 连接 | `macssh ssh root@example.com` |
 
 #### `macssh send` 支持的按键词汇表
@@ -147,10 +161,15 @@ macssh send 1 key C-c
 ## ✨ 核心特性
 
 - ⚡ **Metal GPU 硬件加速（Ghostty 1.4.0 核心）**：基于 Ghostty v1.4.0 打造，支持 120Hz VSYNC 垂直同步渲染、亚毫秒级输入响应、无损滚动缓冲压缩、Mode 2031 外观配色同步与 OSC 8 链接悬浮预览。
+- 💎 **原生 macOS 26 Liquid Glass 控件**：底部悬浮状态栏、顶部 Toast 提示、侧边栏模式切换器、标题栏会话标签栏与右侧检查器控件均采用 SwiftUI 原生 `.glassEffect(_:in:)` 与 `GlassEffectContainer` 构建。
+- 🧠 **跟随光标命令自动补全（`TermCompleteKit`）**：为本地终端与远程 SSH 会话提供原生 Liquid Glass 命令提示浮窗，融合 700+ 离线 Fig CLI 命令库（4.5 万+ 子命令、11.5 万+ 选项）与本地路径、Git、Docker、`package.json`、`Makefile`、`~/.ssh/config`、Shell 历史、MacSSH 代码片段、已保存主机及远端 SFTP 实时目录补全；内置零 fork 的 zsh/bash/fish OSC 7502 集成，自动避让全屏 TUI、密码输入与中文 IME 拼字，并在「设置 → 终端」支持一键 SHA-256 校验在线更新。
+- 📂 **访达右键「在 MacSSH 中打开」**：内置带 App Sandbox 权限的 Finder Sync 扩展（`MacSSHFinderExtension`），支持右键文件夹与访达空白处一级菜单，同时提供原生 macOS 服务（「服务 → 在 MacSSH 中打开」）、打开方式与拖放至 Dock 图标打开。
+- 🕰️ **兼容后台保活的本地终端会话历史**：跨应用重启、守护进程重启与系统重启自动保存并恢复本地终端 VT 滚屏历史，采用 UTF-8 单遍 CRLF 兼容解析、raw-mode CRLF 规范化输出与无额外子进程的冷启动并行恢复。
+- 🌐 **原生侧边栏设置与应用内语言切换**：采用系统设置风格侧边栏与关键词检索，并在「设置 → 通用」内置语言选择器（跟随系统 / English / 简体中文）及一键保存历史平滑重启。
 - 🚦 **程序状态协议（OSC 7501 & OSC 9;4）**：实时侧边栏状态徽章、进度百分比显示，以及在 CLI 工具与 AI 编码代理执行完成、发生错误或等待输入时的原生 Toast 提醒。
 - 🧊 **后台标签页 GPU 显存自动释放**：非活跃终端标签页自动调用 `setOccluded` 暂停 Metal 渲染与释放显存帧缓冲，切换回前台时 1ms 内瞬时恢复。
-- 🛡️ **Client–Daemon 会话持久化 (`macsshd`)**：本地终端在后台守护进程中运行。退出 App 或 Sparkle 更新自动解绑不杀进程，重新打开瞬间回放 256 KiB 屏幕状态。
-- 💻 **原生自动化命令行 (`macssh`)**：提供无头列出会话、屏幕快照捕获、按键注入与静默会话创建的全套命令行接口。
+- 🛡️ **Client–Daemon 会话持久化 (`macsshd`)**：本地终端在后台守护进程中运行，支持二进制版本不一致检测与「设置 → 终端」一键重启（或 `macssh restart-daemon`），热重连瞬间回放 256 KiB 屏幕状态。
+- 💻 **原生自动化命令行 (`macssh`)**：提供无头列出会话、屏幕快照捕获、按键注入、静默会话创建与守护进程重启的全套命令行接口。
 - 📦 **后台会话可视化管理**：支持一键“将标签页转入后台 (`Cmd+Shift+D`)”，工具栏“后台会话”菜单直观展示挂起状态，支持随时一键无损找回。
 - 🎨 **甄选主题生态与实时无感热切换**：内置 110+ 款主流经典主题（Tokyo Night、Catppuccin、Nord、Dracula、Gruvbox、One Dark、Solarized、Warm Beige Cream 与 Slate Dark），支持深浅外观自动配对与实时热切换。
 - 🪄 **原生 Shell 深度集成与智能 HUD 气泡**：
@@ -161,7 +180,7 @@ macssh send 1 key C-c
 - 📊 **实时主机系统监控**：全宽微拟态胶囊进度条呈现 CPU、内存、交换分区、磁盘使用、网络实时吞吐与多核平均负载。
 - 📁 **内置可视 SFTP 面板**：集成侧边栏文件管理器，支持多层目录快速浏览、拖拽上传与递归批量下载。
 - 🛡️ **双通道严苛并发隔离**：100% 遵循 Swift 6 并发模型，彻底物理隔离终端交互 PTY 与后台 SFTP / 监控流量。
-- 🔑 **系统级密钥安全管理**：智能支持 `.pub` 公钥到私钥自动推导回退，全量密码存储于 macOS 系统钥匙串（Keychain），严格执行 Host Key 变更安全校验。
+- 🔑 **系统级密钥安全管理**：智能支持 `.pub` 公钥到私钥自动推导回退，全量密码存储于 macOS 系统钥匙串（Keychain）并通过一次性 `SSH_ASKPASS` 注入，严格执行 Host Key 变更安全校验。
 - 🔄 **Sparkle 2.x 自动更新**：支持一键检查新版本，所有更新包均由 EdDSA 高强度数字签名保障。
 
 ---
@@ -170,8 +189,8 @@ macssh send 1 key C-c
 
 ### 环境要求
 
-1. **macOS 15.0+**（Apple Silicon / `arm64`）。
-2. **Xcode 16+**（包含 macOS SDK）。
+1. **macOS 26.0+**（Apple Silicon / `arm64`）。
+2. **Xcode 26+**（包含 macOS 26 SDK 与 Swift 6.0+）。
 3. **Tuist**：确保已安装 Tuist（`mise install tuist` 或 `curl -fsSL https://get.tuist.io | bash`）。
 
 ### 生成与编译工程
@@ -192,4 +211,4 @@ xcodebuild -workspace MacSSH.xcworkspace -scheme MacSSH -configuration Debug bui
 
 ## 📄 开源协议
 
-`MacSSH` 遵循 [MIT 开源协议](LICENSE)。
+`MacSSH` 遵循 [MIT + No Capture License (MITNC-1.1)](LICENSE)。
