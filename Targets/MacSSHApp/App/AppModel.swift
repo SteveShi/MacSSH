@@ -547,7 +547,7 @@ final class AppModel {
                 if tab.isSplit && tab.isSplitDaemonBacked {
                     tab.closeSplit(killDaemonSession: false)
                 }
-                tab.restart()
+                tab.restart(restoreHistory: true)
             }
             await refreshDaemonSessions()
             return .success(status)
@@ -1059,6 +1059,9 @@ final class AppModel {
             lastLocalHistorySaveTime = now
         }
         let store = SessionHistoryStore.shared
+        if force {
+            store.flushPendingSaves()
+        }
 
         let now = Date()
         for tab in localTabs {

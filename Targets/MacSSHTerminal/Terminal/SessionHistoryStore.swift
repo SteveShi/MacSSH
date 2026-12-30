@@ -44,6 +44,11 @@ public final class SessionHistoryStore {
         SessionHistoryFormatter.truncateTailUTF8(text, maxBytes: maxBytes)
     }
 
+    /// Drains any queued background snapshots before a synchronous forced save (e.g. app exit).
+    public func flushPendingSaves() {
+        ioQueue.sync {}
+    }
+
     /// Saves the scrollback text and metadata for a specific tab.
     public func save(tabID: UUID, text: String, metadata: Metadata) {
         Self.writeHistoryFiles(tabID: tabID, text: text, metadata: metadata, historyDir: historyDir)

@@ -13,8 +13,8 @@ let project = Project(
             "MACOSX_DEPLOYMENT_TARGET": "26.0",
             "SWIFT_VERSION": "6.0",
             "PRODUCT_NAME": "MacSSH",
-            "MARKETING_VERSION": "2.6.1",
-            "CURRENT_PROJECT_VERSION": "20601",
+            "MARKETING_VERSION": "2.6.2",
+            "CURRENT_PROJECT_VERSION": "20602",
             "ARCHS": "arm64",
             "ONLY_ACTIVE_ARCH": "NO"
         ]

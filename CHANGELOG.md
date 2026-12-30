@@ -1,3 +1,17 @@
+## [2.6.2] - 2026-12-31
+
+### Fixed
+- **Local Terminal Session History Persistence & Raw-Mode Restore Regression**: Fixed a critical v2.6.1 regression where Swift's `String.split(separator: "\n")` treated Ghostty VT output's CRLF (`\r\n`) line endings as a single grapheme cluster (`Character("\r\n") != Character("\n")`), collapsing entire scrollback buffers into 1 line (or dropping them entirely when starting with `Last login:`) and deleting saved history on every save. Replaced line splitting in `SessionHistoryFormatter` with a UTF-8 `0x0A` scanner that strips trailing `\r`, extended `stripANSI` to handle full ECMA-48 CSI parameter/intermediate bytes (including SGR colon subparameters), anchored trailing-window restoration to the last real content line, and added `useCRLF: true` for raw-mode `BridgeRunner` and `macsshd` replay buffer seeding to eliminate staircase rendering.
+- **Daemon Restart, Async Flush & Window-Closed Termination History Guardrails**: Passed `restoreHistory: true` when restarting local tabs after `macsshd` restart so scrollback is preserved instead of overwritten by a blank prompt, flushed queued `SessionHistoryStore` async snapshots before forced synchronous saves, and wired `MacSSHAppDelegate.applicationWillTerminate(_:)` so quitting after closing the main window still persists terminal history.
+
+---
+
+### Chinese
+### 修复
+- **本地终端会话历史保存失效与 raw-mode 恢复错位回归**：修复 v2.6.1 引入的致命回归——Ghostty VT 导出文本以 `\r\n`（CRLF）分行，而 Swift 标准库 `String.split(separator: "\n")` 将 `\r\n` 视为单个字符簇（不等于 `"\n"`），导致整段滚屏被合并为 1 行（首行含 `Last login:` 时更会被整段过滤为空）并在每次保存时触发清理删除磁盘历史。现改用基于 UTF-8 `0x0A` 并剥离行尾 `\r` 的单遍切行器，补全 `stripANSI` 对 ECMA-48 CSI 字节（含冒号子参数 SGR）的解析，将恢复窗口锚定至最后一个有效内容行，并在 `BridgeRunner` 与 `macsshd` 回放环预置中显式输出 `\r\n` 消除 raw-mode 阶梯错位。
+- **守护进程重启、异步落盘与关窗退出历史保护**：重启 `macsshd` 后重建本地标签页时传入 `restoreHistory: true` 保留滚屏历史；强制同步保存前先排空 `SessionHistoryStore` 后台队列消除竞态覆盖；在 `MacSSHAppDelegate.applicationWillTerminate(_:)` 中补充退出强存兜底，确保关闭主窗口后再退出应用仍完整落盘历史。
+
+---
 ## [2.6.1] - 2026-12-31
 
 ### Added

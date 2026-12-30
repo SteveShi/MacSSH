@@ -4,16 +4,23 @@ import Foundation
 @MainActor
 final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
     private weak var model: AppModel?
+    private weak var settings: AppSettings?
     private var pendingURLs: [URL] = []
 
-    func attach(model: AppModel) {
+    func attach(model: AppModel, settings: AppSettings) {
         self.model = model
+        self.settings = settings
         guard !pendingURLs.isEmpty else { return }
         let queued = pendingURLs
         pendingURLs.removeAll()
         for url in queued {
             model.handleURL(url)
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let model else { return }
+        model.saveLocalSessionsHistory(settings: settings ?? AppSettings(), force: true)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

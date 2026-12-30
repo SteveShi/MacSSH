@@ -186,16 +186,46 @@ final class LocalTerminalTab: Identifiable {
 
     /// Replaces an exited (or running) primary local surface with a fresh shell session.
     /// Preserves `macsshd` persistence when `keepLocalSessionsAlive` is enabled.
-    func restart() {
+    func restart(restoreHistory: Bool = false) {
         let settings = appSettings ?? AppSettings()
         let previousDaemonKey: String? = (isDaemonBacked && !isProcessExited) ? daemonSessionKey : nil
         if previousDaemonKey != nil {
             self.daemonSessionKey = UUID().uuidString
         }
+
+        let willUseDaemon = settings.keepLocalSessionsAlive
+            && DaemonClient.bridgeCommand(
+                sessionKey: daemonSessionKey,
+                title: name,
+                workingDirectory: currentDirectoryPath
+            ) != nil
+
+        var restoreCmd: String? = nil
+        var historyTabID: UUID? = nil
+        var historyLineLimit: Int? = nil
+        if restoreHistory && settings.restoreLocalTerminalHistory {
+            if willUseDaemon {
+                if SessionHistoryStore.shared.hasHistory(tabID: id) {
+                    historyTabID = id
+                    historyLineLimit = settings.scrollbackHistoryLimit
+                }
+            } else if let (historyText, meta) = SessionHistoryStore.shared.load(tabID: id) {
+                restoreCmd = SessionHistoryStore.prepareHistoryRestoreCommand(
+                    tabID: id,
+                    historyText: historyText,
+                    quittedAt: meta.quittedAt,
+                    lineLimit: settings.scrollbackHistoryLimit
+                )
+            }
+        }
+
         let built = Self.makeSurfaceConfig(
             sessionKey: daemonSessionKey,
             title: name,
             workingDirectory: currentDirectoryPath,
+            fallbackCommand: restoreCmd,
+            historyTabID: historyTabID,
+            historyLineLimit: historyLineLimit,
             settings: settings
         )
 

@@ -26,7 +26,7 @@ struct MacSSHApp: App {
             ContentView(model: model, settings: settings)
                 .environment(\.locale, settings.appLanguage.locale)
                 .onAppear {
-                    appDelegate.attach(model: model)
+                    appDelegate.attach(model: model, settings: settings)
                     NotificationService.shared.configure(settings: settings)
                     GhosttyRuntime.shared.onTerminalEvent = { event in
                         MainActor.assumeIsolated {

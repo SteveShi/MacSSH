@@ -232,7 +232,8 @@ final class SessionRegistry: @unchecked Sendable {
             let effectiveLimit = min(max(historyLineLimit ?? 10_000, 100), 50_000)
             if let payload = SessionHistoryFormatter.loadFormattedRestorePayload(
                 tabID: historyTabID,
-                lineLimit: effectiveLimit
+                lineLimit: effectiveLimit,
+                useCRLF: true
             ) {
                 session.seedReplayBuffer(Data(payload.utf8))
             }

@@ -1033,17 +1033,29 @@ struct MacSSHTests {
             "--history-limit", "500"
         ]
 
-        // Cold start: macsshd creates new session via restore-exec and emits saved history + dividers.
+        // Cold start: macsshd creates new session and BridgeRunner emits saved history + dividers.
         let coldOutput = try runBridgeOnPTY(arguments: bridgeArgs, waitForMarker: "Restored at")
         #expect(coldOutput.contains("first-command-marker"))
         #expect(coldOutput.contains("second-command-marker"))
         #expect(coldOutput.contains("Quitted at"))
         #expect(coldOutput.contains("Restored at"))
+        #expect(
+            coldOutput.contains("first-command-marker\r\n"),
+            "Raw-mode BridgeRunner must emit CRLF (not bare LF) so terminal lines do not staircase"
+        )
+        #expect(
+            !coldOutput.contains("first-command-marker\n"),
+            "Raw-mode BridgeRunner must not emit bare LF after history lines"
+        )
 
-        // Warm reattach: macsshd already holds the live session, so restore-exec is NOT re-run (no duplicate dividers).
+        // Warm reattach: macsshd already holds the live session, so dividers are not duplicated and stay CRLF.
         let warmOutput = try runBridgeOnPTY(arguments: bridgeArgs, waitForMarker: "Restored at")
         let dividerOccurrences = warmOutput.components(separatedBy: "Quitted at").count - 1
         #expect(dividerOccurrences == 1)
+        #expect(
+            warmOutput.contains("first-command-marker\r\n"),
+            "Warm daemon replay seeded with saved history must emit CRLF"
+        )
     }
 
     @Test("SettingsSearchItem filters categories and keywords accurately with stable unique IDs")
@@ -1606,5 +1618,105 @@ struct MacSSHTests {
         #expect(payload?.contains("output 2") == true)
         #expect(payload?.contains("Last login:") == false)
         #expect(payload?.components(separatedBy: "Quitted at").count == 2)
+    }
+
+    @Test("SessionHistoryFormatter and SessionHistoryStore preserve Ghostty CRLF VT scrollback end-to-end")
+    @MainActor
+    func testSessionHistoryHandlesGhosttyCRLFVTOutputAndSaves() throws {
+        // 1. Exact VT shape returned by Ghostty ScreenFormatter (.emit = .vt): CRLF line endings + OSC 10/11 + colon SGR.
+        let vtText = [
+            "\u{1B}]10;rgb:ff/ff/ff\u{1B}\\\u{1B}]11;rgb:28/2c/34\u{1B}\\Last login: Thu Dec 31 05:00:00 on ttys001",
+            "\u{1B}[90m─── >_* Quitted at 12/31 00:48 ───\u{1B}[0m",
+            "\u{1B}[38:2::100:200:255msteve@Mac ~ %\u{1B}[0m echo alpha",
+            "alpha",
+            "\u{1B}[38:2::100:200:255msteve@Mac ~ %\u{1B}[0m echo beta",
+            "beta",
+            "",
+            "",
+            ""
+        ].joined(separator: "\r\n")
+
+        let cleaned = SessionHistoryFormatter.sanitizeHistoryText(vtText)
+        #expect(!cleaned.isEmpty, "CRLF VT scrollback starting with Last login must not collapse into one dropped line")
+        #expect(!cleaned.contains("Last login:"))
+        #expect(!cleaned.contains("Quitted at"))
+        #expect(cleaned.contains("alpha"))
+        #expect(cleaned.contains("beta"))
+        #expect(SessionHistoryFormatter.nonEmptyLineCount(in: cleaned) == 4)
+
+        // 2. Colon SGR subparameters (e.g. 38:2::r:g:b) must be stripped by stripANSI.
+        #expect(SessionHistoryFormatter.stripANSI("\u{1B}[38:2::100:200:255mhello\u{1B}[0m") == "hello")
+
+        // 3. formattedRestorePayload must accept CRLF history text and preserve content.
+        let quitTime = Date(timeIntervalSince1970: 1_760_000_000)
+        let payload = try #require(
+            SessionHistoryFormatter.formattedRestorePayload(
+                historyText: vtText,
+                quittedAt: quitTime,
+                lineLimit: 200
+            )
+        )
+        #expect(payload.contains("alpha"))
+        #expect(payload.contains("beta"))
+        #expect(!payload.contains("Last login:"))
+
+        // 4. SessionHistoryStore.saveSnapshotAsync must save (not delete!) CRLF VT snapshots.
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macssh-crlf-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = SessionHistoryStore(historyDirectory: tmpDir)
+        let tabID = UUID()
+        let connectedAt = Date().addingTimeInterval(-10)
+        store.saveSnapshotAsync(
+            tabID: tabID,
+            rawText: vtText,
+            tabName: "Terminal 1",
+            quittedAt: Date(),
+            connectedAt: connectedAt
+        )
+        let deadline = Date().addingTimeInterval(2.0)
+        while !store.hasHistory(tabID: tabID) && Date() < deadline {
+            usleep(20_000)
+        }
+        #expect(store.hasHistory(tabID: tabID) == true)
+        let loaded = try #require(store.load(tabID: tabID))
+        #expect(SessionHistoryFormatter.nonEmptyLineCount(in: loaded.text) == 4)
+
+        // 5. Real GhosttySurfaceView.readFullVTText() output must survive sanitizeHistoryText + threshold check.
+        var cfg = GhosttySurfaceConfiguration()
+        cfg.command = "/bin/sh -c 'printf \"hist_line_1\\nhist_line_2\\nhist_line_3\\nhist_line_4\\n\"; sleep 2'"
+        cfg.workingDirectory = "/tmp"
+        let surface = GhosttySurfaceView(config: cfg)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        win.contentView = surface
+        win.orderBack(nil)
+        defer {
+            win.contentView = nil
+            win.close()
+            surface.tearDown()
+        }
+
+        var capturedVT: String?
+        let waitDeadline = Date().addingTimeInterval(3.0)
+        while Date() < waitDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            if let text = surface.readFullVTText(maxLines: 1000), text.contains("hist_line_4") {
+                capturedVT = text
+                break
+            }
+        }
+        let realVT = try #require(capturedVT, "Expected GhosttySurfaceView.readFullVTText() to capture shell output")
+        let sanitizedReal = SessionHistoryFormatter.sanitizeHistoryText(realVT)
+        #expect(SessionHistoryFormatter.nonEmptyLineCount(in: sanitizedReal) >= 4)
+        #expect(sanitizedReal.contains("hist_line_1"))
+        #expect(sanitizedReal.contains("hist_line_4"))
     }
 }

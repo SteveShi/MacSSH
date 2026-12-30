@@ -221,7 +221,8 @@ public enum BridgeRunner {
                       let historyTabID,
                       let payload = SessionHistoryFormatter.loadFormattedRestorePayload(
                           tabID: historyTabID,
-                          lineLimit: historyLineLimit
+                          lineLimit: historyLineLimit,
+                          useCRLF: true
                       ) {
                 let payloadBytes = Array(payload.utf8)
                 try UnixSocketWire.writeAll(fd: STDOUT_FILENO, bytes: payloadBytes, timeoutMs: 5000)
