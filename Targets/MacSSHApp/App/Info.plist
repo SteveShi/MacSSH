@@ -79,10 +79,8 @@
       <string>openDirectoryFromService</string>
       <key>NSPortName</key>
       <string>MacSSH</string>
-      <key>NSSendTypes</key>
-      <array>
-        <string>public.file-url</string>
-      </array>
+      <key>NSRequiredContext</key>
+      <dict/>
       <key>NSSendFileTypes</key>
       <array>
         <string>public.folder</string>

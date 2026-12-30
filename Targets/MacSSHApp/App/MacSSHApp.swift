@@ -67,7 +67,7 @@ struct MacSSHApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    model.handleURL(url)
+                    appDelegate.handleIncomingURL(url)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                     model.saveLocalSessionsHistory(settings: settings)

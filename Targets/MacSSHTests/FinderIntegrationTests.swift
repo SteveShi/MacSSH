@@ -52,4 +52,44 @@ struct FinderIntegrationTests {
         let url = try #require(URL(string: "macssh://open-local?path=/tmp"))
         #expect(AppModel.parseConnectURL(url) == nil)
     }
+
+    @Test("NSServices entry declares NSRequiredContext without conflicting NSSendTypes")
+    func servicesPlistMatchesFinderContract() throws {
+        let services = try #require(Bundle.main.object(forInfoDictionaryKey: "NSServices") as? [[String: Any]])
+        let entry = try #require(services.first { ($0["NSMessage"] as? String) == "openDirectoryFromService" })
+        #expect(entry["NSRequiredContext"] as? [String: Any] != nil, "NSRequiredContext must be present so Finder lists the service by default")
+        let fileTypes = try #require(entry["NSSendFileTypes"] as? [String])
+        #expect(fileTypes.contains("public.folder"))
+        #expect(entry["NSSendTypes"] == nil, "File-type Finder services should not set conflicting NSSendTypes")
+    }
+
+    @Test("MacSSHFinderExtension binary does not assert MainActor executor in FinderSync XPC action")
+    func finderExtensionHasNoMainExecutorCheck() throws {
+        let appexURL = try #require(
+            Bundle.main.builtInPlugInsURL?.appendingPathComponent("MacSSHFinderExtension.appex")
+        )
+        let macOSDir = appexURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let binaries = try FileManager.default.contentsOfDirectory(
+            at: macOSDir,
+            includingPropertiesForKeys: nil
+        )
+        #expect(!binaries.isEmpty)
+
+        var combinedSymbols = ""
+        for binaryURL in binaries {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/nm")
+            proc.arguments = ["-u", binaryURL.path]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            combinedSymbols.append(String(decoding: data, as: UTF8.self))
+        }
+        #expect(!combinedSymbols.isEmpty)
+        #expect(!combinedSymbols.contains("swift_task_isCurrentExecutor"), "FinderSync XPC callbacks execute off-main; Swift 6 MainActor check crashes on click")
+        #expect(!combinedSymbols.contains("_checkExpectedExecutor"), "FinderSync XPC callbacks execute off-main; Swift 6 Debug MainActor check crashes on click")
+    }
 }

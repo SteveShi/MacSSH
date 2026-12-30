@@ -1,3 +1,17 @@
+## [2.6.3] - 2026-12-31
+
+### Fixed
+- **Finder Extension Click Crash (Swift 6 MainActor Assertion)**: Changed `FinderSync.openInMacSSH(_:)` from `@IBAction` (which implicitly infers `@MainActor` under Swift 6) to `@objc nonisolated`, eliminating the `SIGTRAP` main-queue executor assertion crash when `FinderSync.framework` invokes menu actions on its background XPC queue. Added sandbox-safe directory fallback (`hasDirectoryPath`) and short-window URL deduplication across `MacSSHAppDelegate` and SwiftUI `.onOpenURL` so a single click never opens duplicate local terminal tabs.
+- **Finder Services Menu Registration & Settings Guidance**: Added `<key>NSRequiredContext</key><dict/>` and removed the conflicting `NSSendTypes` entry in `Info.plist` so "Services → Open in MacSSH" appears by default for Finder folders, added `NSFilenamesPboardType` pasteboard fallback in `openDirectoryFromService`, and clarified in **Settings → General** that macOS manages Finder Sync Extensions under **Login Items & Extensions → File Providers**.
+
+---
+
+### Chinese
+### 修复
+- **访达右键「在 MacSSH 中打开」点击崩溃（Swift 6 主线程断言）**：将 `FinderSync.openInMacSSH(_:)` 从隐式推断 `@MainActor` 的 `@IBAction` 改为 `@objc nonisolated`，彻底修复 `FinderSync.framework` 在 XPC 后台队列回调时触发主队列断言导致的 `SIGTRAP` 崩溃与无响应；同步补充沙盒目录判断兜底，并对 `MacSSHAppDelegate` 与 SwiftUI `.onOpenURL` 的入站 URL 做去重，避免单次点击打开双标签页。
+- **访达「服务」菜单未显示与设置指引**：在 `Info.plist` 的 `NSServices` 补齐 `NSRequiredContext = {}` 并移除冲突的 `NSSendTypes`，确保右键文件夹默认显示「服务 → 在 MacSSH 中打开」，补充 `NSFilenamesPboardType` 粘贴板兜底，并在「设置 → 通用」明确提示 macOS 的访达同步扩展位于「系统设置 → 通用 → 登录项与扩展 → 文件提供程序」。
+
+---
 ## [2.6.2] - 2026-12-31
 
 ### Fixed

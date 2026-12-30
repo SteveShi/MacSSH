@@ -6,6 +6,8 @@ final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
     private weak var model: AppModel?
     private weak var settings: AppSettings?
     private var pendingURLs: [URL] = []
+    private var lastHandledURL: URL?
+    private var lastHandledURLAt: Date = .distantPast
 
     func attach(model: AppModel, settings: AppSettings) {
         self.model = model
@@ -14,7 +16,7 @@ final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
         let queued = pendingURLs
         pendingURLs.removeAll()
         for url in queued {
-            model.handleURL(url)
+            handleIncomingURL(url)
         }
     }
 
@@ -30,7 +32,7 @@ final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            routeIncomingURL(url)
+            handleIncomingURL(url)
         }
     }
 
@@ -45,18 +47,33 @@ final class MacSSHAppDelegate: NSObject, NSApplicationDelegate {
         ) as? [URL]) ?? []
 
         if let first = urls.first {
-            routeIncomingURL(first)
+            handleIncomingURL(first)
+            return
+        }
+
+        let legacyFilenamesType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+        if let paths = pboard.propertyList(forType: legacyFilenamesType) as? [String],
+           let firstPath = paths.first,
+           !firstPath.isEmpty {
+            handleIncomingURL(URL(fileURLWithPath: firstPath))
             return
         }
 
         if let text = pboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty {
             let candidateURL = URL(fileURLWithPath: text)
-            routeIncomingURL(candidateURL)
+            handleIncomingURL(candidateURL)
         }
     }
 
-    private func routeIncomingURL(_ url: URL) {
+    func handleIncomingURL(_ url: URL) {
+        let now = Date()
+        if lastHandledURL == url && now.timeIntervalSince(lastHandledURLAt) < 0.4 {
+            return
+        }
+        lastHandledURL = url
+        lastHandledURLAt = now
+
         if let model {
             model.handleURL(url)
         } else {

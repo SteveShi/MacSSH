@@ -92,7 +92,7 @@ struct GeneralSettingsPane: View {
             } header: {
                 Text(String(localized: "Finder Integration"))
             } footer: {
-                Text(String(localized: "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."))
+                Text(String(localized: "Adds \"Open in MacSSH\" to Finder's context menu (managed under System Settings → General → Login Items & Extensions → File Providers). Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

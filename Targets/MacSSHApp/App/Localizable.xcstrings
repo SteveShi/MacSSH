@@ -321,18 +321,18 @@
         }
       }
     },
-    "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available.": {
+    "Adds \"Open in MacSSH\" to Finder's context menu (managed under System Settings → General → Login Items & Extensions → File Providers). Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Adds \"Open in MacSSH\" to Finder's context menu. Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."
+            "value": "Adds \"Open in MacSSH\" to Finder's context menu (managed under System Settings → General → Login Items & Extensions → File Providers). Even when disabled, right-clicking a folder → Services → Open in MacSSH remains available."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在访达右键菜单中添加「在 MacSSH 中打开」。即使未启用扩展，仍可通过右键文件夹 → 服务 → 在 MacSSH 中打开使用。"
+            "value": "在访达右键菜单中添加「在 MacSSH 中打开」（在「系统设置 → 通用 → 登录项与扩展 → 文件提供程序」中管理）。即使未启用扩展，仍可通过右键文件夹 → 服务 → 在 MacSSH 中打开使用。"
           }
         }
       }

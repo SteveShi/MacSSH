@@ -30,7 +30,11 @@ final class FinderSync: FIFinderSync {
         return menu
     }
 
-    @IBAction func openInMacSSH(_ sender: AnyObject?) {
+    // FinderSync invokes menu item actions on its private XPC background queue rather than
+    // the main thread. Using `@objc nonisolated` (instead of `@IBAction`, which infers
+    // `@MainActor` under Swift 6) prevents a SIGTRAP main-executor assertion crash on click
+    // while reading `selectedItemURLs()` / `targetedURL()` synchronously before the RPC ends.
+    @objc nonisolated func openInMacSSH(_ sender: AnyObject?) {
         let controller = FIFinderSyncController.default()
         let rawTarget: URL?
         if let selected = controller.selectedItemURLs(), let first = selected.first {
@@ -42,8 +46,9 @@ final class FinderSync: FIFinderSync {
 
         let directoryURL: URL
         var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDirectory),
-           !isDirectory.boolValue {
+        if FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDirectory) {
+            directoryURL = isDirectory.boolValue ? targetURL : targetURL.deletingLastPathComponent()
+        } else if !targetURL.hasDirectoryPath, !targetURL.pathExtension.isEmpty {
             directoryURL = targetURL.deletingLastPathComponent()
         } else {
             directoryURL = targetURL
