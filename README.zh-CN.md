@@ -8,6 +8,26 @@
 
 应用面向 **macOS 26** 全量基于 SwiftUI 与 Swift 6 严格并发模型构建，借助 Ghostty 终端核心引擎（`MactermKit`）实现丝滑的 Metal GPU 硬件加速渲染，通过独立的 Swift Package 模块（`SSH2Kit`）保障高并发 SSH2 会话的稳定性与安全性，集成跟随光标的 Liquid Glass 命令自动补全浮窗（`TermCompleteKit`）与访达右键扩展（`MacSSHFinderExtension`），并内置常驻终端助手守护进程（`macsshd`）与原生命令行控制工具（`macssh-cli` / `macssh`）。
 
+![MacSSH 本地终端与跟随光标的 Liquid Glass 命令自动补全浮窗](docs/screenshots/local-terminal-autocomplete.png)
+
+---
+
+## 📸 应用截图
+
+### 远程 SSH 会话与可视 SFTP 文件面板（深色模式）
+
+![MacSSH 远程 SSH 会话与右侧 SFTP 检查器](docs/screenshots/ssh-sftp-inspector.png)
+
+### 实时主机系统监控与暖米色浅色外观（浅色模式）
+
+![MacSSH 浅色模式与右侧实时主机监控面板](docs/screenshots/ssh-system-monitor-light.png)
+
+### 原生侧边栏设置与 110+ 甄选主题
+
+| 终端、命令补全与 `macsshd` 设置 | 甄选主题选择器 |
+| :---: | :---: |
+| ![MacSSH 终端设置](docs/screenshots/settings-terminal.png) | ![MacSSH 主题选择器](docs/screenshots/theme-picker.png) |
+
 ---
 
 ## 🏛️ 核心架构与系统组件

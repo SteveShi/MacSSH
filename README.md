@@ -8,6 +8,26 @@
 
 Built entirely with SwiftUI and Swift 6 strict concurrency for **macOS 26**, it features Metal-accelerated terminal rendering powered by the Ghostty emulator engine (`MactermKit`), robust SSH2 session handling via an isolated SPM package (`SSH2Kit`), cursor-following Liquid Glass command autocomplete (`TermCompleteKit`), a sandboxed Finder Sync Extension (`MacSSHFinderExtension`), and a persistent background terminal helper (`macsshd`) paired with a native command-line interface (`macssh-cli` / `macssh`).
 
+![MacSSH Local Terminal with Cursor-Following Liquid Glass Autocomplete](docs/screenshots/local-terminal-autocomplete.png)
+
+---
+
+## 📸 Screenshots
+
+### Remote SSH & Visual SFTP Inspector (Dark Mode)
+
+![MacSSH Remote SSH Session and SFTP Inspector](docs/screenshots/ssh-sftp-inspector.png)
+
+### Real-Time Host Telemetry & Warm Beige Cream Theme (Light Mode)
+
+![MacSSH Light Mode with Real-Time Host System Monitor](docs/screenshots/ssh-system-monitor-light.png)
+
+### Native Sidebar Settings & 110+ Curated Themes
+
+| Terminal, Autocomplete & `macsshd` Settings | Curated Theme Picker |
+| :---: | :---: |
+| ![MacSSH Terminal Settings](docs/screenshots/settings-terminal.png) | ![MacSSH Theme Picker](docs/screenshots/theme-picker.png) |
+
 ---
 
 ## 🏛️ Architecture & Core Components
