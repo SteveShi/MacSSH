@@ -142,10 +142,8 @@ private struct SettingsDetailContainer: View {
                 TerminalSettingsPane(settings: settings, model: model)
             case .sftp:
                 SFTPSettingsPane(settings: settings)
-            case .data:
-                DataSettingsPane(model: model)
-            case .sync:
-                SyncSettingsPane(settings: settings, model: model)
+            case .dataSync:
+                DataSyncSettingsPane(settings: settings, model: model)
             case .about:
                 AboutSettingsPane()
             }

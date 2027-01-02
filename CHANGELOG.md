@@ -1,3 +1,19 @@
+## [2.6.4] - 2027-01-02
+
+### Changed
+- **Unified Data & Sync Settings (`DataSyncSettingsPane`)**: Merged the separate **Data** and **Sync** settings tabs into a single **Data & Sync** category with unified backup/restore, sync provider selection, and encryption controls.
+- **Unified Backup & Sync Bundle (Connections + Snippets)**: Upgraded local JSON backup/restore (`macssh-backup.json`) and cloud/folder sync (`macssh-sync.json`) to schema v2 covering both SSH connections and command snippets (`MacSSHDataBundle` / `DataBundleCodec`), while remaining backwards-compatible with legacy connections-only `connections.json` files (including preserving existing snippets when replacing connections from a legacy file). Clearly discloses in the UI that Keychain passwords and private key files are never exported or synced.
+- **Replaced Dropbox Static Token Sync with Sync Folder Backend**: Removed the broken static-token Dropbox sync implementation (whose manually generated tokens expire after 4 hours) and introduced a **Sync Folder** provider (`FolderSyncService`) that atomically reads and writes `macssh-sync.json` in any local or cloud-synced directory (iCloud Drive, Dropbox desktop folder, OneDrive, Syncthing, etc.), with optional PBKDF2-HMAC-SHA256 + AES-GCM encryption and independent per-provider sync timestamps and status tracking alongside **GitHub Gist**.
+
+---
+
+### Chinese
+### 变更
+- **整合「数据与同步」设置页（`DataSyncSettingsPane`）**：将原有的「数据」与「同步」两个独立设置选项卡合并为单一「数据与同步」面板，统一管理本地备份恢复、同步方式切换与加密配置。
+- **统一数据备份与同步格式（SSH 连接 + 命令片段）**：将本地导入/导出（`macssh-backup.json`）与云端/文件夹同步（`macssh-sync.json`）升级为 schema v2 统一数据信封（`MacSSHDataBundle` / `DataBundleCodec`），同时涵盖 SSH 连接配置与命令片段，并完整兼容旧版仅含连接的 `connections.json`（使用旧版文件执行「全部替换」时保留现有命令片段不被误删）；界面实时显示数据条数并明确提示不包含 Keychain 密码与私钥文件内容。
+- **移除 Dropbox 静态 Token 同步并新增「同步文件夹」后端**：移除因官方 4 小时强制过期而无法长期使用的 Dropbox 静态 Token 方案，新增通用「同步文件夹」同步方式（`FolderSyncService`），支持任选 iCloud 云盘、Dropbox 客户端目录、OneDrive 或 Syncthing 目录原子读写 `macssh-sync.json`，与 **GitHub Gist** 共享可选端到端加密，并按同步方式各自独立记录最近同步时间与明确状态（上传/下载成功或失败）。
+
+---
 ## [2.6.3] - 2026-12-31
 
 ### Fixed

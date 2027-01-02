@@ -182,7 +182,26 @@ private let ephemeralSyncSession: URLSession = {
     return URLSession(configuration: config)
 }()
 
+enum SyncProvider: String, CaseIterable, Identifiable, Sendable {
+    case githubGist
+    case syncFolder
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .githubGist:
+            return String(localized: "GitHub Gist")
+        case .syncFolder:
+            return String(localized: "Sync Folder")
+        }
+    }
+}
+
 enum GistSyncService {
+    static let syncFileName = "macssh-sync.json"
+    static let legacyFileName = "connections.json"
+
     static func isValidGistID(_ gistId: String) -> Bool {
         guard !gistId.isEmpty, gistId.count <= 128 else { return false }
         return gistId.unicodeScalars.allSatisfy {
@@ -190,13 +209,11 @@ enum GistSyncService {
         }
     }
 
-    static func upload(token: String, gistId: String?, connections: [SSHConnection], password: String? = nil) async throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .prettyPrinted
-        let data = try encoder.encode(connections)
+    static func upload(token: String, gistId: String?, bundle: MacSSHDataBundle, password: String? = nil) async throws -> String {
+        let data = try DataBundleCodec.encode(bundle)
         var contentString = String(data: data, encoding: .utf8) ?? ""
         if contentString.isEmpty {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert connections data to string")])
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to encode sync data")])
         }
         if let password, !password.isEmpty {
             contentString = try await EncryptionHelper.encryptAsync(text: contentString, password: password)
@@ -227,14 +244,14 @@ enum GistSyncService {
         request.setValue("MacSSH-App", forHTTPHeaderField: "User-Agent")
 
         var bodyJSON: [String: Any] = [
-            "description": "MacSSH Server Configurations Sync",
+            "description": "MacSSH Data Sync",
             "files": [
-                "connections.json": [
+                syncFileName: [
                     "content": contentString
                 ]
             ]
         ]
-        
+
         if gistId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
             bodyJSON["public"] = false
         }
@@ -276,8 +293,8 @@ enum GistSyncService {
         }
 
         let gistResponse = try JSONDecoder().decode(GistSyncResponse.self, from: resData)
-        guard let file = gistResponse.files["connections.json"] else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "connections.json file not found in Gist")])
+        guard let file = gistResponse.files[syncFileName] ?? gistResponse.files[legacyFileName] else {
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Sync file not found in Gist")])
         }
 
         if file.truncated == true {
@@ -301,22 +318,58 @@ enum GistSyncService {
 
         guard let content = file.content,
               let contentData = content.data(using: .utf8) else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "connections.json file not found in Gist")])
+            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Sync file not found in Gist")])
         }
 
         return contentData
     }
 }
 
-enum DropboxSyncService {
-    static func upload(token: String, connections: [SSHConnection], password: String? = nil) async throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .prettyPrinted
-        let data = try encoder.encode(connections)
+enum FolderSyncService {
+    static let syncFileName = "macssh-sync.json"
+    static let legacyFileName = "connections.json"
+
+    static func validateFolderURL(path: String) throws -> URL {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(
+                domain: "MacSSH",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: String(localized: "Please choose a sync folder first.")]
+            )
+        }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw NSError(
+                domain: "MacSSH",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: String(localized: "The selected sync folder does not exist or is not accessible.")]
+            )
+        }
+        return URL(fileURLWithPath: expanded, isDirectory: true)
+    }
+
+    static func resolveDownloadFileURL(in folderURL: URL) -> URL? {
+        let primary = folderURL.appendingPathComponent(syncFileName)
+        if FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+        let legacy = folderURL.appendingPathComponent(legacyFileName)
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func upload(folderPath: String, bundle: MacSSHDataBundle, password: String? = nil) async throws -> URL {
+        let folderURL = try validateFolderURL(path: folderPath)
+        let data = try DataBundleCodec.encode(bundle)
         var uploadData = data
         if let password, !password.isEmpty {
             guard let contentString = String(data: data, encoding: .utf8) else {
-                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to convert connections data to string")])
+                throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to encode sync data")])
             }
             let encryptedString = try await EncryptionHelper.encryptAsync(text: contentString, password: password)
             guard let encryptedData = encryptedString.data(using: .utf8) else {
@@ -325,64 +378,25 @@ enum DropboxSyncService {
             uploadData = encryptedData
         }
 
-        guard let url = URL(string: "https://content.dropboxapi.com/2/files/upload") else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Dropbox URL")])
-        }
-
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        
-        let apiArg: [String: Any] = [
-            "path": "/connections.json",
-            "mode": "overwrite",
-            "autorename": false,
-            "mute": true,
-            "strict_conflict": false
-        ]
-        let apiArgData = try JSONSerialization.data(withJSONObject: apiArg, options: [])
-        guard let apiArgString = String(data: apiArgData, encoding: .utf8) else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to construct Dropbox-API-Arg")])
-        }
-        request.setValue(apiArgString, forHTTPHeaderField: "Dropbox-API-Arg")
-        request.httpBody = uploadData
-
-        let (resData, response) = try await ephemeralSyncSession.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-            let responseString = String(data: resData, encoding: .utf8) ?? "No detail"
-            throw NSError(domain: "MacSSH", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "Dropbox API error (status \(statusCode)): \(responseString)"])
-        }
+        let targetURL = folderURL.appendingPathComponent(syncFileName)
+        let payloadToWrite = uploadData
+        try await Task.detached(priority: .userInitiated) {
+            try ConnectionsStore.writeSecureAtomically(payloadToWrite, to: targetURL, directoryPermissions: nil)
+        }.value
+        return targetURL
     }
 
-    static func download(token: String) async throws -> Data {
-        guard let url = URL(string: "https://content.dropboxapi.com/2/files/download") else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid Dropbox URL")])
+    static func download(folderPath: String) async throws -> Data {
+        let folderURL = try validateFolderURL(path: folderPath)
+        guard let sourceURL = resolveDownloadFileURL(in: folderURL) else {
+            throw NSError(
+                domain: "MacSSH",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: String(localized: "No sync file (macssh-sync.json) found in the selected folder.")]
+            )
         }
-
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
-        
-        let apiArg: [String: Any] = [
-            "path": "/connections.json"
-        ]
-        let apiArgData = try JSONSerialization.data(withJSONObject: apiArg, options: [])
-        guard let apiArgString = String(data: apiArgData, encoding: .utf8) else {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to construct Dropbox-API-Arg")])
-        }
-        request.setValue(apiArgString, forHTTPHeaderField: "Dropbox-API-Arg")
-
-        let (resData, response) = try await ephemeralSyncSession.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-            let responseString = String(data: resData, encoding: .utf8) ?? "No detail"
-            throw NSError(domain: "MacSSH", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "Dropbox API error (status \(statusCode)): \(responseString)"])
-        }
-
-        return resData
+        return try await Task.detached(priority: .userInitiated) {
+            try Data(contentsOf: sourceURL)
+        }.value
     }
 }

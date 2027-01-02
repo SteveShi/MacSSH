@@ -110,13 +110,18 @@ final class AppSettings {
         static let notifyTerminalEvents = "notifyTerminalEvents"
         static let notifyTerminalBell = "notifyTerminalBell"
         static let notifyOnlyWhenInactive = "notifyOnlyWhenInactive"
+        static let syncProvider = "syncProvider"
         static let syncGithubToken = "syncGithubToken"
         static let syncGithubGistId = "syncGithubGistId"
-        static let syncDropboxToken = "syncDropboxToken"
+        static let syncGistLastTime = "syncGistLastTime"
+        static let syncGistLastStatus = "syncGistLastStatus"
+        static let syncFolderPath = "syncFolderPath"
+        static let syncFolderLastTime = "syncFolderLastTime"
+        static let syncFolderLastStatus = "syncFolderLastStatus"
         static let syncEncryptData = "syncEncryptData"
         static let syncMasterPassword = "syncMasterPassword"
-        static let syncLastTime = "syncLastTime"
-        static let syncLastStatus = "syncLastStatus"
+        static let legacySyncLastTime = "syncLastTime"
+        static let legacySyncLastStatus = "syncLastStatus"
         static let restoreLocalTerminalHistory = "restoreLocalTerminalHistory"
         static let scrollbackHistoryLimit = "scrollbackHistoryLimit"
         static let keepLocalSessionsAlive = "keepLocalSessionsAlive"
@@ -259,7 +264,6 @@ final class AppSettings {
 
     private enum SyncSecretAccounts {
         static let githubToken = "sync.github.token"
-        static let dropboxToken = "sync.dropbox.token"
         static let masterPassword = "sync.master.password"
     }
 
@@ -308,6 +312,10 @@ final class AppSettings {
         }
     }
 
+    var syncProvider: SyncProvider {
+        didSet { save() }
+    }
+
     var syncGithubToken: String {
         didSet { Self.storeSecret(syncGithubToken, account: SyncSecretAccounts.githubToken) }
     }
@@ -316,8 +324,24 @@ final class AppSettings {
         didSet { save() }
     }
 
-    var syncDropboxToken: String {
-        didSet { Self.storeSecret(syncDropboxToken, account: SyncSecretAccounts.dropboxToken) }
+    var syncGistLastTime: Date? {
+        didSet { save() }
+    }
+
+    var syncGistLastStatus: String {
+        didSet { save() }
+    }
+
+    var syncFolderPath: String {
+        didSet { save() }
+    }
+
+    var syncFolderLastTime: Date? {
+        didSet { save() }
+    }
+
+    var syncFolderLastStatus: String {
+        didSet { save() }
     }
 
     var syncEncryptData: Bool {
@@ -326,14 +350,6 @@ final class AppSettings {
 
     var syncMasterPassword: String {
         didSet { Self.storeSecret(syncMasterPassword, account: SyncSecretAccounts.masterPassword) }
-    }
-
-    var syncLastTime: Date? {
-        didSet { save() }
-    }
-
-    var syncLastStatus: String {
-        didSet { save() }
     }
 
     var restoreLocalTerminalHistory: Bool {
@@ -407,13 +423,30 @@ final class AppSettings {
         notifyTerminalEvents = defaults.object(forKey: Keys.notifyTerminalEvents) as? Bool ?? true
         notifyTerminalBell = defaults.object(forKey: Keys.notifyTerminalBell) as? Bool ?? false
         notifyOnlyWhenInactive = defaults.object(forKey: Keys.notifyOnlyWhenInactive) as? Bool ?? true
+        if let rawProvider = defaults.string(forKey: Keys.syncProvider),
+           let provider = SyncProvider(rawValue: rawProvider) {
+            syncProvider = provider
+        } else {
+            syncProvider = .githubGist
+        }
         syncGithubToken = Self.loadSecret(account: SyncSecretAccounts.githubToken, legacyKey: Keys.syncGithubToken)
         syncGithubGistId = defaults.string(forKey: Keys.syncGithubGistId) ?? ""
-        syncDropboxToken = Self.loadSecret(account: SyncSecretAccounts.dropboxToken, legacyKey: Keys.syncDropboxToken)
+        let storedGistTime = defaults.object(forKey: Keys.syncGistLastTime) as? Date
+        let storedGistStatus = defaults.string(forKey: Keys.syncGistLastStatus) ?? ""
+        if storedGistTime == nil && storedGistStatus.isEmpty,
+           let legacyStatus = defaults.string(forKey: Keys.legacySyncLastStatus),
+           legacyStatus.localizedCaseInsensitiveContains("Gist") {
+            syncGistLastTime = defaults.object(forKey: Keys.legacySyncLastTime) as? Date
+            syncGistLastStatus = legacyStatus
+        } else {
+            syncGistLastTime = storedGistTime
+            syncGistLastStatus = storedGistStatus
+        }
+        syncFolderPath = defaults.string(forKey: Keys.syncFolderPath) ?? ""
+        syncFolderLastTime = defaults.object(forKey: Keys.syncFolderLastTime) as? Date
+        syncFolderLastStatus = defaults.string(forKey: Keys.syncFolderLastStatus) ?? ""
         syncEncryptData = defaults.object(forKey: Keys.syncEncryptData) as? Bool ?? false
         syncMasterPassword = Self.loadSecret(account: SyncSecretAccounts.masterPassword, legacyKey: Keys.syncMasterPassword)
-        syncLastTime = defaults.object(forKey: Keys.syncLastTime) as? Date
-        syncLastStatus = defaults.string(forKey: Keys.syncLastStatus) ?? ""
     }
 
     private static let cachedAvailableFontsLock = NSLock()
@@ -498,12 +531,16 @@ final class AppSettings {
         defaults.set(notifyTerminalEvents, forKey: Keys.notifyTerminalEvents)
         defaults.set(notifyTerminalBell, forKey: Keys.notifyTerminalBell)
         defaults.set(notifyOnlyWhenInactive, forKey: Keys.notifyOnlyWhenInactive)
-        // NOTE: syncGithubToken / syncDropboxToken / syncMasterPassword are
+        // NOTE: syncGithubToken / syncMasterPassword are
         // secrets — persisted to the Keychain, never to UserDefaults.
+        defaults.set(syncProvider.rawValue, forKey: Keys.syncProvider)
         defaults.set(syncGithubGistId, forKey: Keys.syncGithubGistId)
+        defaults.set(syncGistLastTime, forKey: Keys.syncGistLastTime)
+        defaults.set(syncGistLastStatus, forKey: Keys.syncGistLastStatus)
+        defaults.set(syncFolderPath, forKey: Keys.syncFolderPath)
+        defaults.set(syncFolderLastTime, forKey: Keys.syncFolderLastTime)
+        defaults.set(syncFolderLastStatus, forKey: Keys.syncFolderLastStatus)
         defaults.set(syncEncryptData, forKey: Keys.syncEncryptData)
-        defaults.set(syncLastTime, forKey: Keys.syncLastTime)
-        defaults.set(syncLastStatus, forKey: Keys.syncLastStatus)
         defaults.set(restoreLocalTerminalHistory, forKey: Keys.restoreLocalTerminalHistory)
         defaults.set(scrollbackHistoryLimit, forKey: Keys.scrollbackHistoryLimit)
         defaults.set(keepLocalSessionsAlive, forKey: Keys.keepLocalSessionsAlive)

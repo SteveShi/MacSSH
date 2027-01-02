@@ -1070,7 +1070,13 @@ struct MacSSHTests {
         #expect(daemonHits.contains(where: { $0.category == .terminal }))
 
         let syncHits = SettingsSearchItem.search("gist")
-        #expect(syncHits.contains(where: { $0.category == .sync }))
+        #expect(syncHits.contains(where: { $0.category == .dataSync }))
+
+        let folderHits = SettingsSearchItem.search("icloud")
+        #expect(folderHits.contains(where: { $0.category == .dataSync }))
+
+        let backupHits = SettingsSearchItem.search("snippets")
+        #expect(backupHits.contains(where: { $0.category == .dataSync }))
 
         let emptyHits = SettingsSearchItem.search("nonexistent-setting-xyz")
         #expect(emptyHits.isEmpty)
@@ -1718,5 +1724,175 @@ struct MacSSHTests {
         #expect(SessionHistoryFormatter.nonEmptyLineCount(in: sanitizedReal) >= 4)
         #expect(sanitizedReal.contains("hist_line_1"))
         #expect(sanitizedReal.contains("hist_line_4"))
+    }
+
+    @Test("DataBundleCodec round-trips connections + snippets and decodes legacy connections-only arrays")
+    func testDataBundleCodecRoundTripAndLegacyCompatibility() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macssh-bundle-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let conn = SSHConnection(name: "Prod", host: "prod.example.com", port: 2222, username: "deploy")
+        let snippet = Snippet(title: "Logs", command: "tail -f /var/log/syslog", autoExecute: true, category: "Ops")
+        let bundle = MacSSHDataBundle(connections: [conn], snippets: [snippet])
+
+        let exportURL = tmpDir.appendingPathComponent("macssh-backup.json")
+        #expect(DataBundleCodec.export(bundle, to: exportURL) == true)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: exportURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+
+        let decoded = try #require(DataBundleCodec.import(from: exportURL))
+        #expect(decoded.schemaVersion == MacSSHDataBundle.currentSchemaVersion)
+        #expect(!decoded.isLegacyConnectionsOnly)
+        #expect(decoded.connections.count == 1)
+        #expect(decoded.connections.first?.host == "prod.example.com")
+        #expect(decoded.snippets?.count == 1)
+        #expect(decoded.snippets?.first?.command == "tail -f /var/log/syslog")
+
+        // Legacy connections-only array format
+        let legacyURL = tmpDir.appendingPathComponent("connections.json")
+        ConnectionsStore.export([conn], to: legacyURL)
+        let decodedLegacy = try #require(DataBundleCodec.import(from: legacyURL))
+        #expect(decodedLegacy.schemaVersion == 1)
+        #expect(decodedLegacy.isLegacyConnectionsOnly)
+        #expect(decodedLegacy.connections.count == 1)
+        #expect(decodedLegacy.snippets == nil)
+    }
+
+    @Test("AppModel bundle import merges snippets and preserves existing snippets on legacy replace")
+    @MainActor
+    func testAppModelBundleImportMergeAndLegacyReplace() throws {
+        let model = AppModel(settings: AppSettings(), restorePersistedState: false)
+        let sharedSnippetID = UUID()
+        let existingConn = SSHConnection(name: "Old", host: "old.example.com", port: 22, username: "root")
+        let existingSnippet = Snippet(id: sharedSnippetID, title: "Disk", command: "df -h", category: "System")
+        model.connections = [existingConn]
+        model.snippets = [existingSnippet]
+
+        let incomingConn = SSHConnection(name: "New", host: "new.example.com", port: 2200, username: "ops")
+        let duplicateSnippet = Snippet(title: "disk", command: "df -h", category: "System")
+        let uuidCollidingSnippet = Snippet(id: sharedSnippetID, title: "Uptime", command: "uptime", category: "System")
+        let invalidSnippet = Snippet(title: "   ", command: "", category: "")
+        let bundleData = try DataBundleCodec.encode(
+            MacSSHDataBundle(
+                connections: [incomingConn],
+                snippets: [duplicateSnippet, uuidCollidingSnippet, invalidSnippet]
+            )
+        )
+
+        let mergeSummary = try model.importDataBundle(bundleData, mode: .merge)
+        #expect(mergeSummary.connectionCount == 1)
+        #expect(mergeSummary.snippetCount == 2)
+        #expect(!mergeSummary.isLegacyConnectionsOnly)
+        #expect(model.connections.count == 2)
+        #expect(model.snippets.count == 2)
+        #expect(model.snippets[0].id == sharedSnippetID)
+        #expect(model.snippets[1].title == "Uptime")
+        #expect(model.snippets[1].id != sharedSnippetID)
+
+        // Legacy replace replaces connections but preserves existing snippets
+        let legacyConn = SSHConnection(name: "Legacy", host: "legacy.example.com", port: 22, username: "admin")
+        let legacyData = try JSONEncoder().encode([legacyConn])
+        let legacySummary = try model.importDataBundle(legacyData, mode: .replace)
+        #expect(legacySummary.isLegacyConnectionsOnly)
+        #expect(legacySummary.snippetCount == nil)
+        #expect(model.connections.count == 1)
+        #expect(model.connections.first?.host == "legacy.example.com")
+        #expect(model.snippets.count == 2)
+    }
+
+    @Test("FolderSyncService supports encrypted round-trip, legacy fallback, and invalid folder rejection")
+    func testFolderSyncServiceRoundTripAndFallback() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macssh-folder-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let conn = SSHConnection(name: "SyncHost", host: "sync.example.com", port: 22, username: "steve")
+        let snippet = Snippet(title: "Docker", command: "docker ps", category: "Ops")
+        let bundle = MacSSHDataBundle(connections: [conn], snippets: [snippet])
+
+        // 1. Encrypted upload & download round-trip
+        let writtenURL = try await FolderSyncService.upload(
+            folderPath: tmpDir.path,
+            bundle: bundle,
+            password: "folder-sync-secret"
+        )
+        #expect(writtenURL.lastPathComponent == FolderSyncService.syncFileName)
+        let rawEncrypted = try await FolderSyncService.download(folderPath: tmpDir.path)
+        let rawText = try #require(String(data: rawEncrypted, encoding: .utf8))
+        #expect(rawText.hasPrefix("MACSSH_ENC:v2:"))
+
+        let decodedData = try await SyncPayloadDecoder.decode(
+            rawEncrypted,
+            requireEncrypted: true,
+            masterPassword: "folder-sync-secret"
+        )
+        let decodedBundle = try DataBundleCodec.decode(decodedData)
+        #expect(decodedBundle.connections.first?.host == "sync.example.com")
+        #expect(decodedBundle.snippets?.first?.title == "Docker")
+
+        // 2. Fallback to legacy connections.json when macssh-sync.json is absent
+        try FileManager.default.removeItem(at: writtenURL)
+        let legacyURL = tmpDir.appendingPathComponent(FolderSyncService.legacyFileName)
+        ConnectionsStore.export([conn], to: legacyURL)
+        let legacyDownloaded = try await FolderSyncService.download(folderPath: tmpDir.path)
+        let decodedLegacy = try DataBundleCodec.decode(legacyDownloaded)
+        #expect(decodedLegacy.isLegacyConnectionsOnly)
+        #expect(decodedLegacy.connections.count == 1)
+
+        // 3. Rejects nonexistent folder
+        var rejectedMissing = false
+        do {
+            _ = try await FolderSyncService.download(folderPath: tmpDir.appendingPathComponent("missing").path)
+        } catch {
+            rejectedMissing = true
+        }
+        #expect(rejectedMissing)
+    }
+
+    @Test("AppSettings stores per-provider sync metadata independently without cross-overwriting")
+    func testPerProviderSyncMetadataIsolation() {
+        let defaults = UserDefaults.standard
+        let keys = [
+            "syncProvider",
+            "syncFolderPath",
+            "syncGistLastTime",
+            "syncGistLastStatus",
+            "syncFolderLastTime",
+            "syncFolderLastStatus"
+        ]
+        let originals = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for (key, value) in originals {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let gistTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let folderTime = Date(timeIntervalSince1970: 1_700_003_600)
+
+        let settings = AppSettings()
+        settings.syncProvider = .syncFolder
+        settings.syncFolderPath = "/tmp/sync-demo"
+        settings.syncGistLastTime = gistTime
+        settings.syncGistLastStatus = "Upload Succeeded"
+        settings.syncFolderLastTime = folderTime
+        settings.syncFolderLastStatus = "Download Failed"
+
+        let reloaded = AppSettings()
+        #expect(reloaded.syncProvider == .syncFolder)
+        #expect(reloaded.syncFolderPath == "/tmp/sync-demo")
+        #expect(reloaded.syncGistLastTime == gistTime)
+        #expect(reloaded.syncGistLastStatus == "Upload Succeeded")
+        #expect(reloaded.syncFolderLastTime == folderTime)
+        #expect(reloaded.syncFolderLastStatus == "Download Failed")
     }
 }

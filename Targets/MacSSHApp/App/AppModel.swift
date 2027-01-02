@@ -903,27 +903,45 @@ final class AppModel {
         }
     }
 
+    struct DataImportSummary: Equatable, Sendable {
+        let connectionCount: Int
+        let snippetCount: Int?
+        let isLegacyConnectionsOnly: Bool
+    }
+
+    func makeDataBundle() -> MacSSHDataBundle {
+        MacSSHDataBundle(connections: connections, snippets: snippets)
+    }
+
+    @discardableResult
+    func exportDataBundle(to url: URL) -> Bool {
+        DataBundleCodec.export(makeDataBundle(), to: url)
+    }
+
+    @discardableResult
+    func importDataBundle(from url: URL, mode: ImportMode) -> DataImportSummary? {
+        guard let imported = DataBundleCodec.import(from: url) else { return nil }
+        return applyImportedBundle(imported, mode: mode)
+    }
+
+    @discardableResult
+    func importDataBundle(_ data: Data, mode: ImportMode) throws -> DataImportSummary {
+        let imported = try DataBundleCodec.decode(data)
+        return applyImportedBundle(imported, mode: mode)
+    }
+
     @discardableResult
     func exportConnections(to url: URL) -> Bool {
-        ConnectionsStore.export(connections, to: url)
+        exportDataBundle(to: url)
     }
 
     @discardableResult
     func importConnections(from url: URL, mode: ImportMode) -> Bool {
-        guard let imported = ConnectionsStore.import(from: url) else { return false }
-        applyImportedConnections(imported, mode: mode)
-        return true
+        importDataBundle(from: url, mode: mode) != nil
     }
 
     func importConnectionsData(_ data: Data, mode: ImportMode) throws {
-        let decoder = JSONDecoder()
-        let imported: [SSHConnection]
-        do {
-            imported = try decoder.decode([SSHConnection].self, from: data)
-        } catch {
-            throw NSError(domain: "MacSSH", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Failed to decode connections")])
-        }
-        applyImportedConnections(imported, mode: mode)
+        _ = try importDataBundle(data, mode: mode)
     }
 
     static func validatedImportedConnections(_ imported: [SSHConnection]) -> [SSHConnection] {
@@ -934,8 +952,40 @@ final class AppModel {
         }
     }
 
-    private func applyImportedConnections(_ imported: [SSHConnection], mode: ImportMode) {
-        let validImported = Self.validatedImportedConnections(imported)
+    static func validatedImportedSnippets(_ imported: [Snippet]) -> [Snippet] {
+        imported.filter { snippet in
+            !snippet.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !snippet.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func applyImportedBundle(_ imported: DecodedDataBundle, mode: ImportMode) -> DataImportSummary {
+        let validConnections = Self.validatedImportedConnections(imported.connections)
+        applyImportedConnections(validConnections, mode: mode)
+
+        var validSnippetCount: Int?
+        if let incomingSnippets = imported.snippets {
+            let validSnippets = Self.validatedImportedSnippets(incomingSnippets)
+            validSnippetCount = validSnippets.count
+            switch mode {
+            case .merge:
+                snippets = Self.mergeSnippets(existing: snippets, incoming: validSnippets)
+            case .replace:
+                snippets = validSnippets
+            }
+            if isPersistenceEnabled {
+                SnippetStore.save(snippets)
+            }
+        }
+
+        return DataImportSummary(
+            connectionCount: validConnections.count,
+            snippetCount: validSnippetCount,
+            isLegacyConnectionsOnly: imported.isLegacyConnectionsOnly
+        )
+    }
+
+    private func applyImportedConnections(_ validImported: [SSHConnection], mode: ImportMode) {
         switch mode {
         case .merge:
             connections = Self.mergeConnections(existing: connections, incoming: validImported)
@@ -991,6 +1041,36 @@ final class AppModel {
                     usePublicKey: sanitized.usePublicKey,
                     history: sanitized.history,
                     themeName: sanitized.themeName
+                )
+            }
+            usedIDs.insert(sanitized.id)
+            result.append(sanitized)
+        }
+        return result
+    }
+
+    static func mergeSnippets(existing: [Snippet], incoming: [Snippet]) -> [Snippet] {
+        var result = existing
+        var usedIDs = Set(existing.map(\.id))
+        for item in incoming {
+            let normalizedTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normalizedCommand = item.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isDuplicate = result.contains { current in
+                current.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTitle &&
+                current.command.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedCommand
+            }
+            if isDuplicate {
+                continue
+            }
+            var sanitized = item
+            if usedIDs.contains(sanitized.id) {
+                sanitized = Snippet(
+                    id: UUID(),
+                    title: sanitized.title,
+                    command: sanitized.command,
+                    autoExecute: sanitized.autoExecute,
+                    category: sanitized.category,
+                    createdAt: sanitized.createdAt
                 )
             }
             usedIDs.insert(sanitized.id)

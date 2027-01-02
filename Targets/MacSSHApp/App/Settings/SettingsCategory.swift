@@ -12,8 +12,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
     case appearance
     case terminal
     case sftp
-    case data
-    case sync
+    case dataSync
     case about
 
     var id: String { rawValue }
@@ -24,8 +23,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         case .appearance: return String(localized: "Appearance")
         case .terminal: return String(localized: "Terminal")
         case .sftp: return String(localized: "SFTP")
-        case .data: return String(localized: "Data")
-        case .sync: return String(localized: "Sync")
+        case .dataSync: return String(localized: "Data & Sync")
         case .about: return String(localized: "About")
         }
     }
@@ -36,8 +34,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         case .appearance: return "paintpalette.fill"
         case .terminal: return "terminal.fill"
         case .sftp: return "folder.fill.badge.plus"
-        case .data: return "externaldrive.fill"
-        case .sync: return "arrow.triangle.2.circlepath"
+        case .dataSync: return "arrow.triangle.2.circlepath"
         case .about: return "info.circle.fill"
         }
     }
@@ -48,8 +45,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         case .appearance: return .indigo
         case .terminal: return Color(red: 0.22, green: 0.24, blue: 0.28)
         case .sftp: return .teal
-        case .data: return .orange
-        case .sync: return .blue
+        case .dataSync: return .blue
         case .about: return Color(nsColor: .systemGray)
         }
     }
@@ -194,33 +190,33 @@ struct SettingsSearchItem: Identifiable, Hashable {
             ),
             SettingsSearchItem(
                 id: "data.export",
-                title: String(localized: "Export Connections..."),
-                category: .data,
-                keywords: ["backup", "json", "export"]
+                title: String(localized: "Export Backup..."),
+                category: .dataSync,
+                keywords: ["backup", "json", "export", "connections", "snippets", "数据", "备份", "导出", "片段"]
             ),
             SettingsSearchItem(
                 id: "data.import",
-                title: String(localized: "Import Connections..."),
-                category: .data,
-                keywords: ["restore", "json", "import", "merge"]
+                title: String(localized: "Import Backup..."),
+                category: .dataSync,
+                keywords: ["restore", "json", "import", "merge", "connections", "snippets", "恢复", "导入", "合并"]
             ),
             SettingsSearchItem(
                 id: "sync.encrypt",
                 title: String(localized: "Encrypt Sync Data"),
-                category: .sync,
-                keywords: ["password", "master", "encryption", "security"]
+                category: .dataSync,
+                keywords: ["password", "master", "encryption", "security", "加密", "主密码"]
             ),
             SettingsSearchItem(
                 id: "sync.gist",
                 title: String(localized: "GitHub Gist"),
-                category: .sync,
-                keywords: ["github", "gist", "token", "cloud"]
+                category: .dataSync,
+                keywords: ["github", "gist", "token", "cloud", "sync", "同步"]
             ),
             SettingsSearchItem(
-                id: "sync.dropbox",
-                title: String(localized: "Dropbox"),
-                category: .sync,
-                keywords: ["dropbox", "token", "cloud"]
+                id: "sync.folder",
+                title: String(localized: "Sync Folder"),
+                category: .dataSync,
+                keywords: ["folder", "icloud", "dropbox", "onedrive", "syncthing", "local", "cloud", "sync", "文件夹", "云盘", "同步"]
             ),
             SettingsSearchItem(
                 id: "about.info",

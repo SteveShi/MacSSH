@@ -242,7 +242,7 @@ def check_settings_integrity(errors: list[str]) -> None:
         errors.append("INV-05: Missing AppSettings.save()")
     else:
         save_block = extract_brace_block(settings_code, save_match.start()) or ""
-        for secret in ("syncGithubToken", "syncDropboxToken", "syncMasterPassword"):
+        for secret in ("syncGithubToken", "syncMasterPassword"):
             if secret in save_block:
                 errors.append(
                     f"INV-05: Secret '{secret}' must stay in Keychain and never be written in AppSettings.save()"
